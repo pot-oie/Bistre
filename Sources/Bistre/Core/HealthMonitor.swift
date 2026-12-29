@@ -1,0 +1,191 @@
+import Foundation
+import Darwin
+
+enum ServiceState: Equatable {
+    case idle
+    case starting
+    case running(pid: Int32, version: String?)
+    case externalAttached(version: String?)
+    case stopping
+    case portConflict(port: Int)
+    case crashed(exitCode: Int32)
+
+    var isHealthy: Bool {
+        switch self {
+        case .running, .externalAttached:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isActive: Bool {
+        switch self {
+        case .starting, .running, .externalAttached:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var statusDescription: String {
+        switch self {
+        case .idle:
+            return "已停止"
+        case .starting:
+            return "正在启动…"
+        case .running(let pid, let version):
+            if let v = version {
+                return "运行中 · v\(v) (PID \(pid))"
+            }
+            return "运行中 (PID \(pid))"
+        case .externalAttached(let version):
+            if let v = version {
+                return "运行中 · v\(v) (外部进程)"
+            }
+            return "运行中 (外部进程)"
+        case .stopping:
+            return "正在停止…"
+        case .portConflict(let port):
+            return "端口 \(port) 被其他程序占用"
+        case .crashed(let code):
+            return "异常退出 (Code \(code))"
+        }
+    }
+}
+
+struct HealthProbeResult {
+    let isHealthy: Bool
+    let version: String?
+}
+
+struct QueueBusyStatus {
+    let inProgress: Int
+    let pending: Int
+    var isBusy: Bool { inProgress > 0 || pending > 0 }
+}
+
+final class HealthMonitor {
+    private var timer: Timer?
+    private let session: URLSession
+    var onProbeResult: ((HealthProbeResult) -> Void)?
+
+    init() {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.2
+        cfg.timeoutIntervalForResource = 1.5
+        self.session = URLSession(configuration: cfg)
+    }
+
+    func start(interval: TimeInterval = 1.5) {
+        stop()
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            self?.probeOnce { result in
+                DispatchQueue.main.async {
+                    self?.onProbeResult?(result)
+                }
+            }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    /// Two-tier health check: tries /api/v1/app/version first; if 404 (future API path change),
+    /// gracefully falls back to probing the root endpoint `/`.
+    func probeOnce(completion: @escaping (HealthProbeResult) -> Void) {
+        let versionURL = ConfigStore.shared.healthURL
+        var request = URLRequest(url: versionURL)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+
+        session.dataTask(with: request) { [weak self] data, response, error in
+            if let http = response as? HTTPURLResponse, error == nil {
+                if (200..<300).contains(http.statusCode) {
+                    var version: String?
+                    if let data = data,
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let v = json["version"] as? String {
+                        version = v
+                    }
+                    completion(HealthProbeResult(isHealthy: true, version: version))
+                    return
+                }
+                if http.statusCode == 404 {
+                    self?.probeRootFallback(completion: completion)
+                    return
+                }
+            }
+            completion(HealthProbeResult(isHealthy: false, version: nil))
+        }.resume()
+    }
+
+    private func probeRootFallback(completion: @escaping (HealthProbeResult) -> Void) {
+        var req = URLRequest(url: ConfigStore.shared.baseURL)
+        req.httpMethod = "HEAD"
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        session.dataTask(with: req) { _, response, error in
+            if error == nil, let http = response as? HTTPURLResponse, http.statusCode < 500 {
+                completion(HealthProbeResult(isHealthy: true, version: nil))
+            } else {
+                completion(HealthProbeResult(isHealthy: false, version: nil))
+            }
+        }.resume()
+    }
+
+    /// Lightweight synchronous TCP connect check to detect whether a port is already bound.
+    func isPortListening(host: String, port: Int) -> Bool {
+        let sock = socket(AF_INET, SOCK_STREAM, 0)
+        guard sock >= 0 else { return false }
+        defer { close(sock) }
+
+        var tv = timeval(tv_sec: 0, tv_usec: 250_000)
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        let ipStr = (host == "localhost") ? "127.0.0.1" : host
+        guard inet_pton(AF_INET, ipStr, &addr.sin_addr) == 1 else { return false }
+
+        let result = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return result == 0
+    }
+
+    /// Queries InvokeAI queue status synchronously (bounded to 1s) to protect active generation jobs on quit.
+    /// Gracefully returns nil if endpoint is unavailable or changed in a future InvokeAI release.
+    func fetchQueueBusyStatusSync(timeout: TimeInterval = 1.0) -> QueueBusyStatus? {
+        let semaphore = DispatchSemaphore(value: 0)
+        var status: QueueBusyStatus?
+
+        var req = URLRequest(url: ConfigStore.shared.queueStatusURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+
+        session.dataTask(with: req) { data, response, error in
+            defer { semaphore.signal() }
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let queue = json["queue"] as? [String: Any] else { return }
+
+            let inProgress = queue["in_progress"] as? Int ?? 0
+            let pending = queue["pending"] as? Int ?? 0
+            status = QueueBusyStatus(inProgress: inProgress, pending: pending)
+        }.resume()
+
+        _ = semaphore.wait(timeout: .now() + timeout)
+        return status
+    }
+}
