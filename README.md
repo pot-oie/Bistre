@@ -1,4 +1,4 @@
-# Bistre
+# Bistre — Native macOS Client for InvokeAI
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 

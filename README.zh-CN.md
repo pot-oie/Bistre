@@ -1,4 +1,4 @@
-# Bistre
+# Bistre — InvokeAI 原生 macOS 桌面端
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
