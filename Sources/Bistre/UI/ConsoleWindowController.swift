@@ -7,9 +7,15 @@ final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
     private let textView = NSTextView()
     private let scrollView = NSScrollView()
     private let statusDotView = NSImageView()
-    private let statusLabel = NSTextField(labelWithString: "初始化中…")
+    private let statusLabel = NSTextField(labelWithString: "")
     private let searchField = NSSearchField()
     private let toggleButton = NSButton()
+    private let openMainBtn = NSButton()
+    private let openTermBtn = NSButton()
+    private let restartBtn = NSButton()
+    private let revealLogBtn = NSButton()
+    private let clearBtn = NSButton()
+    private var lastState: ServiceState = .idle
 
     private var currentFilter: String = ""
 
@@ -27,7 +33,7 @@ final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "Bistre 实时日志与控制台"
+        window.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
         window.minSize = NSSize(width: 680, height: 380)
         window.appearance = NSAppearance(named: .darkAqua)
         window.titlebarAppearsTransparent = true
@@ -72,21 +78,21 @@ final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
         statusStack.alignment = .centerY
         statusStack.translatesAutoresizingMaskIntoConstraints = false
 
-        searchField.placeholderString = "过滤日志…"
+        searchField.placeholderString = L10n.t("过滤日志…", "Filter logs…")
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.widthAnchor.constraint(equalToConstant: 170).isActive = true
 
-        let openMainBtn = makeIconButton(symbol: "macwindow", tip: "显示主窗口", action: #selector(handleOpenMain))
-        let openTermBtn = makeIconButton(symbol: "apple.terminal", tip: "打开交互终端 (已激活 venv)", action: #selector(handleOpenTerm))
-        let restartBtn = makeIconButton(symbol: "arrow.clockwise", tip: "重启后台服务", action: #selector(handleRestart))
-        let revealLogBtn = makeIconButton(symbol: "doc.text.magnifyingglass", tip: "在访达中显示日志文件", action: #selector(handleRevealLog))
-        let clearBtn = makeIconButton(symbol: "trash", tip: "清空控制台日志", action: #selector(handleClear))
+        configureIconButton(openMainBtn, symbol: "macwindow", tip: L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain))
+        configureIconButton(openTermBtn, symbol: "apple.terminal", tip: L10n.t("打开交互终端 (已激活 venv)", "Open Interactive Terminal (.venv)"), action: #selector(handleOpenTerm))
+        configureIconButton(restartBtn, symbol: "arrow.clockwise", tip: L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart))
+        configureIconButton(revealLogBtn, symbol: "doc.text.magnifyingglass", tip: L10n.t("在访达中显示日志文件", "Reveal Log File in Finder"), action: #selector(handleRevealLog))
+        configureIconButton(clearBtn, symbol: "trash", tip: L10n.t("清空控制台日志", "Clear Console Logs"), action: #selector(handleClear))
 
         toggleButton.bezelStyle = .texturedRounded
         toggleButton.imagePosition = .imageOnly
         toggleButton.image = symbolImage("stop.fill", size: 12)
-        toggleButton.toolTip = "停止后台服务"
+        toggleButton.toolTip = L10n.t("停止后台服务", "Stop Backend")
         toggleButton.target = self
         toggleButton.action = #selector(handleToggle)
 
@@ -149,15 +155,24 @@ final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
         ])
     }
 
-    private func makeIconButton(symbol: String, tip: String, action: Selector) -> NSButton {
-        let btn = NSButton()
+    private func configureIconButton(_ btn: NSButton, symbol: String, tip: String, action: Selector) {
         btn.bezelStyle = .texturedRounded
         btn.imagePosition = .imageOnly
         btn.image = symbolImage(symbol, size: 13)
         btn.toolTip = tip
         btn.target = self
         btn.action = action
-        return btn
+    }
+
+    func refreshLocalization() {
+        window?.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
+        searchField.placeholderString = L10n.t("过滤日志…", "Filter logs…")
+        openMainBtn.toolTip = L10n.t("显示主窗口", "Show Main Window")
+        openTermBtn.toolTip = L10n.t("打开交互终端 (已激活 venv)", "Open Interactive Terminal (.venv)")
+        restartBtn.toolTip = L10n.t("重启后台服务", "Restart Backend")
+        revealLogBtn.toolTip = L10n.t("在访达中显示日志文件", "Reveal Log File in Finder")
+        clearBtn.toolTip = L10n.t("清空控制台日志", "Clear Console Logs")
+        updateState(lastState)
     }
 
     private func symbolImage(_ name: String, color: NSColor? = nil, size: CGFloat = 13) -> NSImage? {
@@ -187,32 +202,33 @@ final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
     }
 
     func updateState(_ state: ServiceState) {
+        lastState = state
         statusLabel.stringValue = state.statusDescription
         switch state {
         case .idle:
             statusDotView.image = symbolImage("circle.fill", color: .tertiaryLabelColor, size: 9)
             toggleButton.image = symbolImage("play.fill", size: 12)
-            toggleButton.toolTip = "启动后台服务"
+            toggleButton.toolTip = L10n.t("启动后台服务", "Start Backend")
             toggleButton.isEnabled = true
         case .crashed, .portConflict:
             statusDotView.image = symbolImage("circle.fill", color: .systemRed, size: 9)
             toggleButton.image = symbolImage("play.fill", size: 12)
-            toggleButton.toolTip = "重新启动后台服务"
+            toggleButton.toolTip = L10n.t("重新启动后台服务", "Restart Backend")
             toggleButton.isEnabled = true
         case .stopping:
             statusDotView.image = symbolImage("circle.fill", color: .systemOrange, size: 9)
             toggleButton.image = symbolImage("hourglass", size: 12)
-            toggleButton.toolTip = "正在停止…"
+            toggleButton.toolTip = L10n.t("正在停止…", "Stopping…")
             toggleButton.isEnabled = false
         case .starting:
             statusDotView.image = symbolImage("circle.fill", color: .systemOrange, size: 9)
             toggleButton.image = symbolImage("stop.fill", size: 12)
-            toggleButton.toolTip = "停止后台服务"
+            toggleButton.toolTip = L10n.t("停止后台服务", "Stop Backend")
             toggleButton.isEnabled = true
         case .running, .externalAttached:
             statusDotView.image = symbolImage("circle.fill", color: .systemGreen, size: 9)
             toggleButton.image = symbolImage("stop.fill", size: 12)
-            toggleButton.toolTip = "停止后台服务"
+            toggleButton.toolTip = L10n.t("停止后台服务", "Stop Backend")
             toggleButton.isEnabled = true
         }
     }

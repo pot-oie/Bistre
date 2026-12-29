@@ -225,9 +225,9 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
         completionHandler: @escaping () -> Void
     ) {
         let alert = NSAlert()
-        alert.messageText = "InvokeAI"
+        alert.messageText = "Bistre"
         alert.informativeText = message
-        alert.addButton(withTitle: "好的")
+        alert.addButton(withTitle: L10n.t("好的", "OK"))
         alert.runModal()
         completionHandler()
     }
@@ -239,10 +239,10 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
         completionHandler: @escaping (Bool) -> Void
     ) {
         let alert = NSAlert()
-        alert.messageText = "InvokeAI"
+        alert.messageText = "Bistre"
         alert.informativeText = message
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         completionHandler(alert.runModal() == .alertFirstButtonReturn)
     }
 
@@ -254,13 +254,13 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
         completionHandler: @escaping (String?) -> Void
     ) {
         let alert = NSAlert()
-        alert.messageText = "InvokeAI"
+        alert.messageText = "Bistre"
         alert.informativeText = prompt
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
         input.stringValue = defaultText ?? ""
         alert.accessoryView = input
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         if alert.runModal() == .alertFirstButtonReturn {
             completionHandler(input.stringValue)
         } else {

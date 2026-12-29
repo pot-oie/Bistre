@@ -31,25 +31,25 @@ enum ServiceState: Equatable {
     var statusDescription: String {
         switch self {
         case .idle:
-            return "已停止"
+            return L10n.t("已停止", "Stopped")
         case .starting:
-            return "正在启动…"
+            return L10n.t("正在启动…", "Starting…")
         case .running(let pid, let version):
             if let v = version {
-                return "运行中 · v\(v) (PID \(pid))"
+                return L10n.t("运行中 · v\(v) (PID \(pid))", "Running · v\(v) (PID \(pid))")
             }
-            return "运行中 (PID \(pid))"
+            return L10n.t("运行中 (PID \(pid))", "Running (PID \(pid))")
         case .externalAttached(let version):
             if let v = version {
-                return "运行中 · v\(v) (外部进程)"
+                return L10n.t("运行中 · v\(v) (外部进程)", "Running · v\(v) (External)")
             }
-            return "运行中 (外部进程)"
+            return L10n.t("运行中 (外部进程)", "Running (External)")
         case .stopping:
-            return "正在停止…"
+            return L10n.t("正在停止…", "Stopping…")
         case .portConflict(let port):
-            return "端口 \(port) 被其他程序占用"
+            return L10n.t("端口 \(port) 被其他程序占用", "Port \(port) is in use")
         case .crashed(let code):
-            return "异常退出 (Code \(code))"
+            return L10n.t("异常退出 (Code \(code))", "Crashed (Code \(code))")
         }
     }
 }

@@ -1,32 +1,43 @@
 import Cocoa
 
 final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate {
+    private let rootLabel = NSTextField(labelWithString: "")
     private let rootPathField = NSTextField()
+    private let browseBtn = NSButton(title: "", target: nil, action: nil)
     private let rootValidationLabel = NSTextField(labelWithString: "")
+    private let portLabel = NSTextField(labelWithString: "")
     private let portField = NSTextField()
+    private let portHint = NSTextField(labelWithString: "")
+    private let argsLabel = NSTextField(labelWithString: "")
     private let extraArgsField = NSTextField()
+    private let termLabel = NSTextField(labelWithString: "")
     private let terminalPopup = NSPopUpButton()
-    private let compactTitlebarCheck = NSButton(checkboxWithTitle: "使用紧凑无文字标题栏（增大纵向画布空间）", target: nil, action: nil)
-    private let globalHotkeyCheck = NSButton(checkboxWithTitle: "启用全局呼出/隐藏快捷键 (⌃⌥I)", target: nil, action: nil)
-    private let smartQuitCheck = NSButton(checkboxWithTitle: "智能退出保护（仅在生图/队列忙碌时弹窗确认）", target: nil, action: nil)
-    private let launchAtLoginCheck = NSButton(checkboxWithTitle: "开机自动启动 Bistre", target: nil, action: nil)
-    private let inspectorCheck = NSButton(checkboxWithTitle: "启用 Web 检查器（右键“检查元素”调试前端）", target: nil, action: nil)
-    private let saveButton = NSButton(title: "保存设置", target: nil, action: nil)
+    private let langLabel = NSTextField(labelWithString: "")
+    private let languagePopup = NSPopUpButton()
+
+    private let compactTitlebarCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let globalHotkeyCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let smartQuitCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let launchAtLoginCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let inspectorCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let cancelBtn = NSButton(title: "", target: nil, action: nil)
+    private let saveButton = NSButton(title: "", target: nil, action: nil)
 
     var onSettingsChanged: ((Bool) -> Void)? // parameter: needsBackendRestart
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 550, height: 428),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 466),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Bistre 偏好设置"
+        window.title = L10n.t("Bistre 偏好设置", "Bistre Settings")
         window.center()
         window.isReleasedWhenClosed = false
         super.init(window: window)
         setupUI()
+        refreshLocalization()
         loadValues()
     }
 
@@ -43,14 +54,22 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         grid.spacing = 11
         grid.translatesAutoresizingMaskIntoConstraints = false
 
+        let labelWidth: CGFloat = 128
+
+        func styleLabel(_ lbl: NSTextField) {
+            lbl.alignment = .right
+            lbl.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        }
+        [rootLabel, portLabel, argsLabel, termLabel, langLabel].forEach(styleLabel)
+
         // Root directory row
         let rootRow = NSStackView()
         rootRow.orientation = .horizontal
         rootRow.spacing = 8
-        let rootLabel = makeLabel("InvokeAI 根目录：")
         rootPathField.delegate = self
         rootPathField.widthAnchor.constraint(equalToConstant: 290).isActive = true
-        let browseBtn = NSButton(title: "选择…", target: self, action: #selector(handleBrowseRoot))
+        browseBtn.target = self
+        browseBtn.action = #selector(handleBrowseRoot)
         rootRow.addArrangedSubview(rootLabel)
         rootRow.addArrangedSubview(rootPathField)
         rootRow.addArrangedSubview(browseBtn)
@@ -60,7 +79,7 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         validationRow.orientation = .horizontal
         validationRow.spacing = 8
         let validationSpacer = NSView()
-        validationSpacer.widthAnchor.constraint(equalToConstant: 118).isActive = true
+        validationSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
         rootValidationLabel.font = NSFont.systemFont(ofSize: 11.5)
         validationRow.addArrangedSubview(validationSpacer)
         validationRow.addArrangedSubview(rootValidationLabel)
@@ -69,21 +88,17 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         let portRow = NSStackView()
         portRow.orientation = .horizontal
         portRow.spacing = 8
-        let portLabel = makeLabel("服务端口：")
         portField.widthAnchor.constraint(equalToConstant: 96).isActive = true
-        let portHint = NSTextField(labelWithString: "默认 9090（修改后将自动重启服务）")
         portHint.textColor = .secondaryLabelColor
         portHint.font = NSFont.systemFont(ofSize: 12)
         portRow.addArrangedSubview(portLabel)
         portRow.addArrangedSubview(portField)
         portRow.addArrangedSubview(portHint)
 
-        // Extra launch args row (future-proofing for InvokeAI CLI flags)
+        // Extra launch args row
         let argsRow = NSStackView()
         argsRow.orientation = .horizontal
         argsRow.spacing = 8
-        let argsLabel = makeLabel("额外启动参数：")
-        extraArgsField.placeholderString = "可选，例如 --web-legacy"
         extraArgsField.widthAnchor.constraint(equalToConstant: 290).isActive = true
         argsRow.addArrangedSubview(argsLabel)
         argsRow.addArrangedSubview(extraArgsField)
@@ -92,32 +107,36 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         let termRow = NSStackView()
         termRow.orientation = .horizontal
         termRow.spacing = 8
-        let termLabel = makeLabel("首选终端：")
-        for t in PreferredTerminal.allCases {
-            terminalPopup.addItem(withTitle: t.displayName)
-        }
         termRow.addArrangedSubview(termLabel)
         termRow.addArrangedSubview(terminalPopup)
+
+        // Language row
+        let langRow = NSStackView()
+        langRow.orientation = .horizontal
+        langRow.spacing = 8
+        langRow.addArrangedSubview(langLabel)
+        langRow.addArrangedSubview(languagePopup)
 
         let sep = NSBox()
         sep.boxType = .separator
         sep.translatesAutoresizingMaskIntoConstraints = false
-        sep.widthAnchor.constraint(equalToConstant: 502).isActive = true
+        sep.widthAnchor.constraint(equalToConstant: 512).isActive = true
 
-        // Save button row
+        // Footer buttons
         let footer = NSStackView()
         footer.orientation = .horizontal
         footer.spacing = 10
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let cancelBtn = NSButton(title: "取消", target: self, action: #selector(handleCancel))
+        cancelBtn.target = self
+        cancelBtn.action = #selector(handleCancel)
         saveButton.target = self
         saveButton.action = #selector(handleSave)
         saveButton.keyEquivalent = "\r"
         footer.addArrangedSubview(spacer)
         footer.addArrangedSubview(cancelBtn)
         footer.addArrangedSubview(saveButton)
-        footer.widthAnchor.constraint(equalToConstant: 502).isActive = true
+        footer.widthAnchor.constraint(equalToConstant: 512).isActive = true
 
         grid.addArrangedSubview(rootRow)
         grid.addArrangedSubview(validationRow)
@@ -125,6 +144,7 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         grid.addArrangedSubview(portRow)
         grid.addArrangedSubview(argsRow)
         grid.addArrangedSubview(termRow)
+        grid.addArrangedSubview(langRow)
         grid.addArrangedSubview(sep)
         grid.addArrangedSubview(compactTitlebarCheck)
         grid.addArrangedSubview(globalHotkeyCheck)
@@ -143,11 +163,44 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         ])
     }
 
-    private func makeLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.alignment = .right
-        label.widthAnchor.constraint(equalToConstant: 118).isActive = true
-        return label
+    func refreshLocalization() {
+        window?.title = L10n.t("Bistre 偏好设置", "Bistre Settings")
+        rootLabel.stringValue = L10n.t("InvokeAI 根目录：", "InvokeAI Root:")
+        browseBtn.title = L10n.t("选择…", "Browse…")
+        portLabel.stringValue = L10n.t("服务端口：", "Server Port:")
+        portHint.stringValue = L10n.t("默认 9090（修改后将自动重启服务）", "Default 9090 (restarts backend on change)")
+        argsLabel.stringValue = L10n.t("额外启动参数：", "Extra CLI Args:")
+        extraArgsField.placeholderString = L10n.t("可选，例如 --web-legacy", "Optional, e.g. --web-legacy")
+        termLabel.stringValue = L10n.t("首选终端：", "Terminal App:")
+        langLabel.stringValue = L10n.t("界面语言：", "Language:")
+
+        compactTitlebarCheck.title = L10n.t("使用紧凑无文字标题栏（增大纵向画布空间）", "Compact titlebar (more vertical canvas space)")
+        globalHotkeyCheck.title = L10n.t("启用全局呼出/隐藏快捷键 (⌃⌥I)", "Enable global toggle hotkey (⌃⌥I)")
+        smartQuitCheck.title = L10n.t("智能退出保护（仅在生图/队列忙碌时弹窗确认）", "Smart quit guard (confirm only when jobs are active)")
+        launchAtLoginCheck.title = L10n.t("开机自动启动 Bistre", "Launch Bistre at login")
+        inspectorCheck.title = L10n.t("启用 Web 检查器（右键“检查元素”调试前端）", "Enable Web Inspector (Inspect Element)")
+        cancelBtn.title = L10n.t("取消", "Cancel")
+        saveButton.title = L10n.t("保存设置", "Save")
+
+        let selectedTerm = terminalPopup.indexOfSelectedItem
+        terminalPopup.removeAllItems()
+        for t in PreferredTerminal.allCases {
+            terminalPopup.addItem(withTitle: t.displayName)
+        }
+        if selectedTerm >= 0 && selectedTerm < PreferredTerminal.allCases.count {
+            terminalPopup.selectItem(at: selectedTerm)
+        }
+
+        let selectedLang = languagePopup.indexOfSelectedItem
+        languagePopup.removeAllItems()
+        for l in AppLanguage.allCases {
+            languagePopup.addItem(withTitle: l.displayName)
+        }
+        if selectedLang >= 0 && selectedLang < AppLanguage.allCases.count {
+            languagePopup.selectItem(at: selectedLang)
+        }
+
+        validateRootPath()
     }
 
     func loadValues() {
@@ -157,6 +210,9 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         extraArgsField.stringValue = cfg.extraLaunchArgs
         if let idx = PreferredTerminal.allCases.firstIndex(of: cfg.preferredTerminal) {
             terminalPopup.selectItem(at: idx)
+        }
+        if let langIdx = AppLanguage.allCases.firstIndex(of: cfg.appLanguage) {
+            languagePopup.selectItem(at: langIdx)
         }
         compactTitlebarCheck.state = cfg.compactTitlebar ? .on : .off
         globalHotkeyCheck.state = cfg.globalHotkeyEnabled ? .on : .off
@@ -170,11 +226,11 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         let path = rootPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let binPath = "\(path)/.venv/bin/invokeai-web"
         if FileManager.default.isExecutableFile(atPath: binPath) {
-            rootValidationLabel.stringValue = "✓ 已检测到 .venv/bin/invokeai-web 可执行环境"
+            rootValidationLabel.stringValue = L10n.t("✓ 已检测到 .venv/bin/invokeai-web 可执行环境", "✓ Found .venv/bin/invokeai-web")
             rootValidationLabel.textColor = .systemGreen
             saveButton.isEnabled = true
         } else {
-            rootValidationLabel.stringValue = "✗ 未找到 .venv/bin/invokeai-web，请检查目录路径"
+            rootValidationLabel.stringValue = L10n.t("✗ 未找到 .venv/bin/invokeai-web，请检查目录路径", "✗ .venv/bin/invokeai-web not found")
             rootValidationLabel.textColor = .systemRed
             saveButton.isEnabled = false
         }
@@ -187,6 +243,7 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
     }
 
     func showAndFocus() {
+        refreshLocalization()
         loadValues()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
@@ -229,6 +286,11 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         if selectedIdx >= 0 && selectedIdx < PreferredTerminal.allCases.count {
             cfg.preferredTerminal = PreferredTerminal.allCases[selectedIdx]
         }
+        let langIdx = languagePopup.indexOfSelectedItem
+        if langIdx >= 0 && langIdx < AppLanguage.allCases.count {
+            cfg.appLanguage = AppLanguage.allCases[langIdx]
+        }
+
         cfg.compactTitlebar = (compactTitlebarCheck.state == .on)
         cfg.globalHotkeyEnabled = (globalHotkeyCheck.state == .on)
         cfg.smartQuitProtection = (smartQuitCheck.state == .on)

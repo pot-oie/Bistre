@@ -97,6 +97,12 @@ final class AppCoordinator: NSObject {
             self.mainWindowController.applyTitlebarStyle()
             self.systemEvents.setGlobalHotkeyEnabled(cfg.globalHotkeyEnabled)
             self.logBuffer.updateLogFilePath(cfg.logFilePath)
+            // Live-reload localization across all menus and windows
+            NSApp.mainMenu = self.buildMainMenu()
+            self.statusBarController.rebuildMenu()
+            self.consoleWindowController.refreshLocalization()
+            self.preferencesWindowController.refreshLocalization()
+            self.syncUIWithState()
             if needsRestart {
                 self.restartService()
             }
@@ -176,42 +182,48 @@ final class AppCoordinator: NSObject {
         menu.addItem(statusItem)
         menu.addItem(.separator())
 
-        menu.addItem(makeMenuItem("显示主窗口", action: #selector(showMainWindow)))
-        menu.addItem(makeMenuItem("实时日志与控制台", action: #selector(showConsoleWindow)))
-        menu.addItem(makeMenuItem("打开交互终端", action: #selector(openTerminal)))
+        menu.addItem(makeMenuItem(L10n.t("显示主窗口", "Show Main Window"), action: #selector(showMainWindow)))
+        menu.addItem(makeMenuItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(showConsoleWindow)))
+        menu.addItem(makeMenuItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(openTerminal)))
         menu.addItem(.separator())
 
-        let toggleTitle = state.isActive ? "停止后台服务" : "启动后台服务"
+        let toggleTitle = state.isActive
+            ? L10n.t("停止后台服务", "Stop Backend")
+            : L10n.t("启动后台服务", "Start Backend")
         menu.addItem(makeMenuItem(toggleTitle, action: #selector(toggleService)))
-        menu.addItem(makeMenuItem("重启后台服务", action: #selector(restartService)))
+        menu.addItem(makeMenuItem(L10n.t("重启后台服务", "Restart Backend"), action: #selector(restartService)))
         return menu
     }
 
     func confirmTerminationIfNeeded() -> NSApplication.TerminateReply {
         shouldStopExternalOnQuit = false
 
-        // 1. Smart quit protection: only interrupt if generation queue is actively busy
         if ConfigStore.shared.smartQuitProtection && state.isHealthy {
             if let queue = healthMonitor.fetchQueueBusyStatusSync(timeout: 1.0), queue.isBusy {
                 let alert = NSAlert()
-                alert.messageText = "InvokeAI 仍有未完成的任务"
-                alert.informativeText = "当前有 \(queue.inProgress) 个进行中、\(queue.pending) 个排队中的生成任务。退出应用将中断后台服务，确定要继续退出吗？"
-                alert.addButton(withTitle: "仍然退出")
-                alert.addButton(withTitle: "取消")
+                alert.messageText = L10n.t("InvokeAI 仍有未完成的任务", "Active InvokeAI Jobs Running")
+                alert.informativeText = L10n.t(
+                    "当前有 \(queue.inProgress) 个进行中、\(queue.pending) 个排队中的生成任务。退出应用将中断后台服务，确定要继续退出吗？",
+                    "There are \(queue.inProgress) in-progress and \(queue.pending) pending jobs. Quitting will interrupt the backend. Continue?"
+                )
+                alert.addButton(withTitle: L10n.t("仍然退出", "Quit Anyway"))
+                alert.addButton(withTitle: L10n.t("取消", "Cancel"))
                 if alert.runModal() != .alertFirstButtonReturn {
                     return .terminateCancel
                 }
             }
         }
 
-        // 2. External process boundary: do not silently kill externally launched invokeai-web
         if case .externalAttached = state {
             let alert = NSAlert()
-            alert.messageText = "检测到外部启动的 InvokeAI 服务"
-            alert.informativeText = "当前连接的后端并非由本应用启动。退出桌面端时，是否一并停止该外部进程？"
-            alert.addButton(withTitle: "仅退出桌面端（保留外部服务）")
-            alert.addButton(withTitle: "退出并停止外部服务")
-            alert.addButton(withTitle: "取消")
+            alert.messageText = L10n.t("检测到外部启动的 InvokeAI 服务", "External InvokeAI Server Detected")
+            alert.informativeText = L10n.t(
+                "当前连接的后端并非由 Bistre 启动。退出桌面端时，是否一并停止该外部进程？",
+                "The connected backend was not started by Bistre. Would you like to stop it as well?"
+            )
+            alert.addButton(withTitle: L10n.t("仅退出 Bistre（保留外部服务）", "Quit Bistre Only (Keep Server)"))
+            alert.addButton(withTitle: L10n.t("退出并停止外部服务", "Quit & Stop Server"))
+            alert.addButton(withTitle: L10n.t("取消", "Cancel"))
             let resp = alert.runModal()
             if resp == .alertThirdButtonReturn {
                 return .terminateCancel
@@ -369,15 +381,25 @@ final class AppCoordinator: NSObject {
     @objc func showAbout() {
         let alert = NSAlert()
         alert.messageText = "Bistre"
-        alert.informativeText = """
-        Unofficial native macOS desktop client for InvokeAI
+        alert.informativeText = L10n.t(
+            """
+            非官方 InvokeAI 原生 macOS 桌面端
 
-        根目录：\(ConfigStore.shared.invokeRoot)
-        服务地址：\(ConfigStore.shared.baseURLString)
-        状态：\(state.statusDescription)
-        全局热键：⌃⌥I (Control + Option + I)
-        """
-        alert.addButton(withTitle: "好的")
+            根目录：\(ConfigStore.shared.invokeRoot)
+            服务地址：\(ConfigStore.shared.baseURLString)
+            状态：\(state.statusDescription)
+            全局热键：⌃⌥I (Control + Option + I)
+            """,
+            """
+            Unofficial native macOS desktop client for InvokeAI
+
+            Root: \(ConfigStore.shared.invokeRoot)
+            Server: \(ConfigStore.shared.baseURLString)
+            Status: \(state.statusDescription)
+            Global Hotkey: ⌃⌥I (Control + Option + I)
+            """
+        )
+        alert.addButton(withTitle: L10n.t("好的", "OK"))
         alert.runModal()
     }
 
@@ -388,48 +410,48 @@ final class AppCoordinator: NSObject {
         // 1. App Menu
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Bistre")
-        appMenu.addItem(makeMenuItem("关于 Bistre", action: #selector(showAbout)))
+        appMenu.addItem(makeMenuItem(L10n.t("关于 Bistre", "About Bistre"), action: #selector(showAbout)))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeMenuItem("偏好设置…", action: #selector(showPreferences), key: ","))
+        appMenu.addItem(makeMenuItem(L10n.t("偏好设置…", "Settings…"), action: #selector(showPreferences), key: ","))
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "隐藏 Bistre", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = NSMenuItem(title: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: L10n.t("隐藏 Bistre", "Hide Bistre"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = NSMenuItem(title: L10n.t("隐藏其他", "Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
         appMenu.addItem(hideOthers)
-        appMenu.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.t("全部显示", "Show All"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 Bistre", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.t("退出 Bistre", "Quit Bistre"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
         // 2. Edit Menu
         let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        let editMenu = NSMenu(title: L10n.t("编辑", "Edit"))
+        editMenu.addItem(withTitle: L10n.t("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = NSMenuItem(title: L10n.t("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redo)
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.t("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.t("复制", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.t("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.t("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
         // 3. View Menu
         let viewItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "视图")
-        viewMenu.addItem(makeMenuItem("重新加载页面", action: #selector(reloadWebView), key: "r"))
-        let hardReload = makeMenuItem("强制刷新页面", action: #selector(hardReloadWebView), key: "r")
+        let viewMenu = NSMenu(title: L10n.t("视图", "View"))
+        viewMenu.addItem(makeMenuItem(L10n.t("重新加载页面", "Reload Page"), action: #selector(reloadWebView), key: "r"))
+        let hardReload = makeMenuItem(L10n.t("强制刷新页面", "Hard Reload Page"), action: #selector(hardReloadWebView), key: "r")
         hardReload.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(hardReload)
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeMenuItem("放大", action: #selector(zoomIn), key: "+"))
-        viewMenu.addItem(makeMenuItem("缩小", action: #selector(zoomOut), key: "-"))
-        viewMenu.addItem(makeMenuItem("实际大小", action: #selector(resetZoom), key: "0"))
+        viewMenu.addItem(makeMenuItem(L10n.t("放大", "Zoom In"), action: #selector(zoomIn), key: "+"))
+        viewMenu.addItem(makeMenuItem(L10n.t("缩小", "Zoom Out"), action: #selector(zoomOut), key: "-"))
+        viewMenu.addItem(makeMenuItem(L10n.t("实际大小", "Actual Size"), action: #selector(resetZoom), key: "0"))
         viewMenu.addItem(.separator())
-        let fullScreen = NSMenuItem(title: "进入全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        let fullScreen = NSMenuItem(title: L10n.t("进入全屏", "Toggle Full Screen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]
         viewMenu.addItem(fullScreen)
         viewItem.submenu = viewMenu
@@ -437,24 +459,24 @@ final class AppCoordinator: NSObject {
 
         // 4. Service Menu
         let serviceItem = NSMenuItem()
-        let serviceMenu = NSMenu(title: "服务")
-        serviceMenu.addItem(makeMenuItem("实时日志与控制台", action: #selector(showConsoleWindow), key: "l"))
-        serviceMenu.addItem(makeMenuItem("打开交互终端", action: #selector(openTerminal), key: "t"))
+        let serviceMenu = NSMenu(title: L10n.t("服务", "Backend"))
+        serviceMenu.addItem(makeMenuItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(showConsoleWindow), key: "l"))
+        serviceMenu.addItem(makeMenuItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(openTerminal), key: "t"))
         serviceMenu.addItem(.separator())
-        serviceMenu.addItem(makeMenuItem("重启后台服务", action: #selector(restartService)))
-        serviceMenu.addItem(makeMenuItem("启动 / 停止后台服务", action: #selector(toggleService)))
+        serviceMenu.addItem(makeMenuItem(L10n.t("重启后台服务", "Restart Backend"), action: #selector(restartService)))
+        serviceMenu.addItem(makeMenuItem(L10n.t("启动 / 停止后台服务", "Start / Stop Backend"), action: #selector(toggleService)))
         serviceMenu.addItem(.separator())
-        serviceMenu.addItem(makeMenuItem("打开 InvokeAI 目录", action: #selector(openRootDirectory)))
-        serviceMenu.addItem(makeMenuItem("打开输出目录", action: #selector(openOutputsDirectory)))
+        serviceMenu.addItem(makeMenuItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(openRootDirectory)))
+        serviceMenu.addItem(makeMenuItem(L10n.t("打开输出目录", "Open Outputs Folder"), action: #selector(openOutputsDirectory)))
         serviceItem.submenu = serviceMenu
         mainMenu.addItem(serviceItem)
 
         // 5. Window Menu
         let windowItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
-        windowMenu.addItem(makeMenuItem("显示主窗口", action: #selector(showMainWindow), key: "1"))
-        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "隐藏当前窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windowMenu = NSMenu(title: L10n.t("窗口", "Window"))
+        windowMenu.addItem(makeMenuItem(L10n.t("显示主窗口", "Show Main Window"), action: #selector(showMainWindow), key: "1"))
+        windowMenu.addItem(withTitle: L10n.t("最小化", "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: L10n.t("隐藏当前窗口", "Hide Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowItem.submenu = windowMenu
         mainMenu.addItem(windowItem)
 

@@ -1,15 +1,18 @@
 import Foundation
 
 enum LoadingPageHTML {
-    static func startingHTML(statusLine: String = "正在启动本地推理引擎…") -> String {
+    static func startingHTML(statusLine: String = L10n.t("正在启动本地推理引擎…", "Starting local InvokeAI engine…")) -> String {
         let escaped = escapeHTML(statusLine)
         let bg = ConfigStore.shared.savedThemeHex
         let isDark = ConfigStore.shared.savedThemeIsDark
         let fg = isDark ? "#e6e8ef" : "#1c1e26"
         let subFg = isDark ? "#9aa0b0" : "#5a6070"
+        let heading = L10n.t("Bistre 正在启动", "Starting Bistre")
+        let hint = L10n.t("按 ⌘L 可随时查看实时终端日志", "Press ⌘L anytime to view live backend logs")
+        let langAttr = L10n.isChinese ? "zh-CN" : "en"
         return """
         <!DOCTYPE html>
-        <html lang="zh-CN">
+        <html lang="\(langAttr)">
         <head>
         <meta charset="utf-8">
         <style>
@@ -78,10 +81,10 @@ enum LoadingPageHTML {
                         <circle cx="12" cy="12" r="3.4" fill="#b97147"/>
                     </svg>
                 </div>
-                <h1>Bistre 正在启动</h1>
+                <h1>\(heading)</h1>
                 <div class="spinner"></div>
                 <div id="status" class="status">\(escaped)</div>
-                <div class="hint">按 ⌘L 可随时查看实时终端日志</div>
+                <div class="hint">\(hint)</div>
             </div>
         </body>
         </html>
@@ -92,12 +95,16 @@ enum LoadingPageHTML {
         let escapedTitle = escapeHTML(title)
         let escapedDetail = escapeHTML(detail)
         let bg = ConfigStore.shared.savedThemeHex
+        let restartLabel = L10n.t("重启服务", "Restart Backend")
+        let consoleLabel = L10n.t("查看实时日志", "View Live Logs")
+        let prefsLabel = L10n.t("打开偏好设置", "Open Settings")
         let prefsBtn = showPreferencesButton
-            ? "<button onclick=\"window.webkit.messageHandlers.invokeNative.postMessage({action:'openPrefs'})\">打开偏好设置</button>"
+            ? "<button onclick=\"window.webkit.messageHandlers.invokeNative.postMessage({action:'openPrefs'})\">\(prefsLabel)</button>"
             : ""
+        let langAttr = L10n.isChinese ? "zh-CN" : "en"
         return """
         <!DOCTYPE html>
-        <html lang="zh-CN">
+        <html lang="\(langAttr)">
         <head>
         <meta charset="utf-8">
         <style>
@@ -146,9 +153,9 @@ enum LoadingPageHTML {
                 <h1>\(escapedTitle)</h1>
                 <p>\(escapedDetail)</p>
                 <div class="actions">
-                    <button class="primary" onclick="window.webkit.messageHandlers.invokeNative.postMessage({action:'restart'})">重启服务</button>
+                    <button class="primary" onclick="window.webkit.messageHandlers.invokeNative.postMessage({action:'restart'})">\(restartLabel)</button>
                     \(prefsBtn)
-                    <button onclick="window.webkit.messageHandlers.invokeNative.postMessage({action:'openConsole'})">查看实时日志</button>
+                    <button onclick="window.webkit.messageHandlers.invokeNative.postMessage({action:'openConsole'})">\(consoleLabel)</button>
                 </div>
             </div>
         </body>

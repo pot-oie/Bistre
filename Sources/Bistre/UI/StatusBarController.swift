@@ -2,8 +2,9 @@ import Cocoa
 
 final class StatusBarController {
     private let statusItem: NSStatusItem
-    private let statusMenuItem = NSMenuItem(title: "正在初始化…", action: nil, keyEquivalent: "")
-    private let toggleMenuItem = NSMenuItem(title: "停止后台服务", action: #selector(handleToggle), keyEquivalent: "")
+    private let statusMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let toggleMenuItem = NSMenuItem(title: "", action: #selector(handleToggle), keyEquivalent: "")
+    private var lastState: ServiceState = .idle
 
     var onOpenMainWindow: (() -> Void)?
     var onOpenConsole: (() -> Void)?
@@ -18,7 +19,7 @@ final class StatusBarController {
     init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         setupButton()
-        setupMenu()
+        rebuildMenu()
     }
 
     private func setupButton() {
@@ -29,31 +30,32 @@ final class StatusBarController {
         button.toolTip = "Bistre"
     }
 
-    private func setupMenu() {
+    func rebuildMenu() {
         let menu = NSMenu()
 
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
         menu.addItem(.separator())
 
-        menu.addItem(makeItem("显示主窗口", action: #selector(handleOpenMain), key: "1"))
-        menu.addItem(makeItem("实时日志与控制台", action: #selector(handleOpenConsole), key: "l"))
-        menu.addItem(makeItem("打开交互终端", action: #selector(handleOpenTerminal), key: "t"))
+        menu.addItem(makeItem(L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain), key: "1"))
+        menu.addItem(makeItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(handleOpenConsole), key: "l"))
+        menu.addItem(makeItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(handleOpenTerminal), key: "t"))
         menu.addItem(.separator())
 
         toggleMenuItem.target = self
         menu.addItem(toggleMenuItem)
-        menu.addItem(makeItem("重启后台服务", action: #selector(handleRestart), key: ""))
+        menu.addItem(makeItem(L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart), key: ""))
         menu.addItem(.separator())
 
-        menu.addItem(makeItem("打开 InvokeAI 目录", action: #selector(handleOpenRoot), key: ""))
-        menu.addItem(makeItem("打开输出目录", action: #selector(handleOpenOutputs), key: ""))
-        menu.addItem(makeItem("偏好设置…", action: #selector(handleOpenPrefs), key: ","))
+        menu.addItem(makeItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(handleOpenRoot), key: ""))
+        menu.addItem(makeItem(L10n.t("打开输出目录", "Open Outputs Folder"), action: #selector(handleOpenOutputs), key: ""))
+        menu.addItem(makeItem(L10n.t("偏好设置…", "Settings…"), action: #selector(handleOpenPrefs), key: ","))
         menu.addItem(.separator())
 
-        menu.addItem(makeItem("退出 Bistre", action: #selector(handleQuit), key: "q"))
+        menu.addItem(makeItem(L10n.t("退出 Bistre", "Quit Bistre"), action: #selector(handleQuit), key: "q"))
 
         statusItem.menu = menu
+        updateState(lastState)
     }
 
     private func makeItem(_ title: String, action: Selector, key: String) -> NSMenuItem {
@@ -63,19 +65,20 @@ final class StatusBarController {
     }
 
     func updateState(_ state: ServiceState) {
+        lastState = state
         statusItem.button?.image = makeStatusIcon(for: state)
         statusItem.button?.toolTip = "Bistre · \(state.statusDescription)"
         statusMenuItem.title = state.statusDescription
 
         switch state {
         case .idle, .crashed, .portConflict:
-            toggleMenuItem.title = "启动后台服务"
+            toggleMenuItem.title = L10n.t("启动后台服务", "Start Backend")
             toggleMenuItem.isEnabled = true
         case .stopping:
-            toggleMenuItem.title = "正在停止…"
+            toggleMenuItem.title = L10n.t("正在停止…", "Stopping…")
             toggleMenuItem.isEnabled = false
         case .starting, .running, .externalAttached:
-            toggleMenuItem.title = "停止后台服务"
+            toggleMenuItem.title = L10n.t("停止后台服务", "Stop Backend")
             toggleMenuItem.isEnabled = true
         }
     }
@@ -93,8 +96,6 @@ final class StatusBarController {
         }
     }
 
-    /// Minimalist Bistre viewfinder frame + center focal dot (18x18pt),
-    /// dynamically adapting to light/dark macOS menu bars with a crisp 4.8pt status dot.
     private func makeStatusIcon(for state: ServiceState) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let dotColor = badgeColor(for: state)

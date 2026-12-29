@@ -10,7 +10,7 @@ enum PreferredTerminal: String, CaseIterable {
     var displayName: String {
         switch self {
         case .ghostty: return "Ghostty"
-        case .terminal: return "系统终端 (Terminal.app)"
+        case .terminal: return L10n.t("系统终端 (Terminal.app)", "Terminal.app")
         case .iterm: return "iTerm2"
         case .warp: return "Warp"
         }
@@ -28,6 +28,7 @@ final class ConfigStore {
         static let port = "invoke.port"
         static let extraLaunchArgs = "invoke.extraLaunchArgs"
         static let preferredTerminal = "invoke.preferredTerminal"
+        static let appLanguage = "invoke.appLanguage"
         static let webInspectorEnabled = "invoke.webInspectorEnabled"
         static let smartQuitProtection = "invoke.smartQuitProtection"
         static let compactTitlebar = "invoke.compactTitlebar"
@@ -71,6 +72,17 @@ final class ConfigStore {
             return .terminal
         }
         set { defaults.set(newValue.rawValue, forKey: Keys.preferredTerminal) }
+    }
+
+    var appLanguage: AppLanguage {
+        get {
+            if let raw = defaults.string(forKey: Keys.appLanguage),
+               let val = AppLanguage(rawValue: raw) {
+                return val
+            }
+            return .system
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.appLanguage) }
     }
 
     var webInspectorEnabled: Bool {
