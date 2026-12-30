@@ -136,13 +136,17 @@ final class AppCoordinator: NSObject {
 
         logSubscriptionId = logBuffer.subscribe { [weak self] chunk in
             guard let self = self, self.state == .starting else { return }
-            if let lastLine = chunk
+            let lines = chunk
                 .components(separatedBy: .newlines)
-                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-                .last(where: { !$0.isEmpty }) {
-                let preview = String(lastLine.prefix(96))
-                self.mainWindowController.updateStartingStatus(preview)
-            }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard let lastLine = lines.last else { return }
+            let (percent, stageText) = self.classifyStartupProgress(for: lines.joined(separator: "\n"))
+            self.mainWindowController.updateStartingProgress(
+                percent: percent,
+                stageText: stageText,
+                rawLog: String(lastLine.prefix(110))
+            )
         }
     }
 
@@ -378,6 +382,19 @@ final class AppCoordinator: NSObject {
                 state = .idle
             }
         }
+    }
+
+    private func classifyStartupProgress(for text: String) -> (Int, String?) {
+        if text.contains("Invoke running on") {
+            return (96, L10n.t("画布就绪，正在进入…", "Canvas ready, entering workspace…"))
+        }
+        if text.contains("Initializing database") || text.contains("Model cache") || text.contains("ModelInstallService") {
+            return (78, L10n.t("正在加载数据库与模型缓存…", "Loading database & model cache…"))
+        }
+        if text.contains("Using torch device") || text.contains("Patchmatch") || text.contains("InvokeAI version") {
+            return (48, L10n.t("正在初始化 MPS 图形引擎…", "Initializing MPS / PyTorch runtime…"))
+        }
+        return (22, nil)
     }
 
     private func handleQueueStatus(_ status: QueueBusyStatus) {

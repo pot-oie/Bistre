@@ -36,6 +36,8 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     let bridge = WebViewBridge()
 
     private var hasLoadedApp = false
+    private var isShowingStartingPage = false
+    private var highestStartProgress: Int = 14
     private var currentZoom: CGFloat = CGFloat(ConfigStore.shared.webPageZoom)
 
     var onWindowDidBecomeKey: (() -> Void)?
@@ -168,24 +170,33 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Content Control
-    func showStartingPage(status: String = "正在启动本地推理引擎…") {
+    func showStartingPage(status: String = L10n.t("正在唤醒本地引擎…", "Waking up local engine…")) {
         hasLoadedApp = false
-        webView.loadHTMLString(LoadingPageHTML.startingHTML(statusLine: status), baseURL: nil)
+        isShowingStartingPage = true
+        highestStartProgress = 14
+        webView.loadHTMLString(LoadingPageHTML.startingHTML(stageText: status), baseURL: nil)
     }
 
-    func updateStartingStatus(_ status: String) {
-        guard !hasLoadedApp else { return }
-        let cleaned = LogRingBuffer.stripANSI(status)
+    func updateStartingProgress(percent: Int, stageText: String?, rawLog: String) {
+        guard !hasLoadedApp && isShowingStartingPage else { return }
+        let clamped = max(highestStartProgress, min(98, percent))
+        highestStartProgress = clamped
+        let cleanedLog = LogRingBuffer.stripANSI(rawLog)
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = try? JSONSerialization.data(withJSONObject: [cleaned]),
-              let jsonArray = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("var el = document.getElementById('status'); if (el) el.textContent = (\(jsonArray))[0];", completionHandler: nil)
+        let payload: [Any] = [clamped, stageText ?? "", cleanedLog]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript(
+            "if (window.__bistreSetProgress) { var p = \(json); window.__bistreSetProgress(p[0], p[1] || null, p[2]); }",
+            completionHandler: nil
+        )
     }
 
     func showErrorPage(title: String, detail: String, showPreferencesButton: Bool = false) {
         hasLoadedApp = false
+        isShowingStartingPage = false
         webView.loadHTMLString(
             LoadingPageHTML.errorHTML(title: title, detail: detail, showPreferencesButton: showPreferencesButton),
             baseURL: nil
@@ -194,6 +205,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     func showOnboardingPage(currentPath: String) {
         hasLoadedApp = false
+        isShowingStartingPage = false
         webView.loadHTMLString(LoadingPageHTML.onboardingHTML(currentPath: currentPath), baseURL: nil)
     }
 
@@ -201,10 +213,20 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         if hasLoadedApp && !force {
             return
         }
+        let wasStarting = isShowingStartingPage
         hasLoadedApp = true
+        isShowingStartingPage = false
         webView.pageZoom = currentZoom
-        let request = URLRequest(url: ConfigStore.shared.baseURL)
-        webView.load(request)
+
+        if wasStarting {
+            webView.evaluateJavaScript("if (window.__bistreFadeOut) window.__bistreFadeOut();", completionHandler: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                guard let self = self, self.hasLoadedApp else { return }
+                self.webView.load(URLRequest(url: ConfigStore.shared.baseURL))
+            }
+        } else {
+            webView.load(URLRequest(url: ConfigStore.shared.baseURL))
+        }
     }
 
     func reload() {

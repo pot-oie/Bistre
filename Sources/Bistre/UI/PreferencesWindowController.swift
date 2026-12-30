@@ -26,20 +26,14 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     var onSettingsChanged: ((Bool) -> Void)? // parameter: needsBackendRestart
 
     init() {
-        let panel = NSPanel(
+        let panel = NonactivatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 466),
-            styleMask: [.titled, .closable, .nonactivatingPanel],
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         panel.title = L10n.t("Bistre 偏好设置", "Bistre Settings")
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = false
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.center()
-        panel.isReleasedWhenClosed = false
         super.init(window: panel)
         panel.delegate = self
         setupUI()
@@ -251,10 +245,9 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     func showAndFocus() {
         refreshLocalization()
         loadValues()
-        // Floating non-activating panel: appears reliably above any frontmost app
-        // without activating Bistre or pulling the background main window forward.
+        // Only orderFrontRegardless() — never call makeKey() or NSApp.activate(),
+        // so background main window stays untouched when opened from another app.
         window?.orderFrontRegardless()
-        window?.makeKey()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

@@ -27,9 +27,9 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     init(logBuffer: LogRingBuffer) {
         self.logBuffer = logBuffer
 
-        let panel = NSPanel(
+        let panel = NonactivatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .nonactivatingPanel],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -38,12 +38,6 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.titlebarAppearsTransparent = true
         panel.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = false
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.isReleasedWhenClosed = false
         if !panel.setFrameUsingName("BistreConsoleWindow") {
             panel.center()
         }
@@ -241,7 +235,6 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
     func showAndFocus() {
         window?.orderFrontRegardless()
-        window?.makeKey()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

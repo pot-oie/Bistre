@@ -4,11 +4,11 @@ import Foundation
 enum LoadingPageHTML {
     private static let cachedAppIconDataURI: String = {
         guard let icon = NSApp.applicationIconImage else { return "" }
-        let size = NSSize(width: 160, height: 160)
-        let rep = NSBitmapImageRep(
+        let size = NSSize(width: 176, height: 176)
+        guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil,
-            pixelsWide: 160,
-            pixelsHigh: 160,
+            pixelsWide: 176,
+            pixelsHigh: 176,
             bitsPerSample: 8,
             samplesPerPixel: 4,
             hasAlpha: true,
@@ -16,8 +16,7 @@ enum LoadingPageHTML {
             colorSpaceName: .deviceRGB,
             bytesPerRow: 0,
             bitsPerPixel: 0
-        )
-        guard let bitmap = rep else { return "" }
+        ) else { return "" }
         bitmap.size = size
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
@@ -28,21 +27,43 @@ enum LoadingPageHTML {
     }()
 
     private static var appIconTag: String {
-        if !cachedAppIconDataURI.isEmpty {
-            return "<img class=\"app-icon\" src=\"\(cachedAppIconDataURI)\" alt=\"Bistre\" />"
-        }
-        return ""
+        guard !cachedAppIconDataURI.isEmpty else { return "" }
+        return """
+        <div class="icon-wrap">
+            <div class="icon-glow"></div>
+            <img class="app-icon" src="\(cachedAppIconDataURI)" alt="Bistre" />
+        </div>
+        """
     }
 
-    static func startingHTML(statusLine: String = L10n.t("正在启动本地推理引擎…", "Starting local InvokeAI engine…")) -> String {
-        let escaped = escapeHTML(statusLine)
+    private static func randomTip() -> String {
+        let tips: [(String, String)] = [
+            ("按 ⌃⌥I 可在任意应用下快速呼出或隐藏 Bistre", "Press ⌃⌥I anytime to toggle Bistre from any app"),
+            ("按 ⌘W 隐藏窗口后画布与后端保持常驻，点程序坞图标 0 延迟恢复", "Closing with ⌘W hides the window while keeping your canvas alive"),
+            ("按 ⌘T 一键在终端中打开已激活 .venv 的 InvokeAI 环境", "Press ⌘T to open an interactive terminal with .venv activated"),
+            ("按 ⌘+ / ⌘- 调整界面缩放，Bistre 会自动记住你的偏好", "Zoom with ⌘+ / ⌘- — Bistre remembers your zoom level"),
+            ("后台生图完成时，程序坞角标与菜单栏焦糖信号点会静默提醒", "Background renders notify silently via the Dock badge & caramel menu dot"),
+            ("按 ⌘L 可随时打开实时日志与诊断控制台", "Press ⌘L anytime to inspect live backend logs")
+        ]
+        let chosen = tips.randomElement() ?? tips[0]
+        return L10n.t(chosen.0, chosen.1)
+    }
+
+    static func startingHTML(stageText: String = L10n.t("正在唤醒本地引擎…", "Waking up local engine…")) -> String {
+        let escapedStage = escapeHTML(stageText)
         let bg = ConfigStore.shared.savedThemeHex
         let isDark = ConfigStore.shared.savedThemeIsDark
-        let fg = isDark ? "#e6e8ef" : "#1c1e26"
-        let subFg = isDark ? "#9aa0b0" : "#5a6070"
-        let heading = L10n.t("Bistre 正在启动", "Starting Bistre")
-        let hint = L10n.t("按 ⌘L 可随时查看实时终端日志", "Press ⌘L anytime to view live backend logs")
+        let fg = isDark ? "#eceef5" : "#1c1e26"
+        let subFg = isDark ? "#9aa0b2" : "#5a6070"
+        let logFg = isDark ? "rgba(180, 186, 204, 0.48)" : "rgba(60, 66, 82, 0.52)"
+        let trackBg = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.08)"
+        let tipFg = isDark ? "rgba(165, 172, 192, 0.58)" : "rgba(80, 86, 102, 0.65)"
+        let tipText = escapeHTML(randomTip())
         let langAttr = L10n.isChinese ? "zh-CN" : "en"
+
+        // Subtle inline SVG cotton-paper grain (zero external assets)
+        let grainURI = "data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E"
+
         return """
         <!DOCTYPE html>
         <html lang="\(langAttr)">
@@ -56,59 +77,148 @@ enum LoadingPageHTML {
                 color: \(fg);
                 font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
                 height: 100vh;
+                overflow: hidden;
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 user-select: none;
+                position: relative;
             }
-            .card {
+            .paper-grain {
+                position: fixed;
+                inset: 0;
+                background-image: url("\(grainURI)");
+                opacity: \(isDark ? "0.028" : "0.032");
+                pointer-events: none;
+                mix-blend-mode: overlay;
+            }
+            .shell {
+                width: 100%;
+                max-width: 480px;
+                padding: 36px 32px;
                 text-align: center;
-                max-width: 520px;
-                padding: 36px 40px;
+                transition: opacity 0.18s ease-out, transform 0.18s ease-out;
+                position: relative;
+                z-index: 1;
+            }
+            .shell.fade-out {
+                opacity: 0;
+                transform: scale(0.985);
+            }
+            .icon-wrap {
+                position: relative;
+                width: 88px;
+                height: 88px;
+                margin: 0 auto 22px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+            .icon-glow {
+                position: absolute;
+                inset: -14px;
+                border-radius: 50%;
+                background: radial-gradient(circle, rgba(198, 131, 77, 0.24) 0%, rgba(198, 131, 77, 0) 68%);
+                animation: breathe 3.4s ease-in-out infinite;
+                pointer-events: none;
             }
             .app-icon {
-                width: 84px;
-                height: 84px;
-                margin: 0 auto 18px;
+                position: relative;
+                width: 88px;
+                height: 88px;
                 display: block;
                 object-fit: contain;
             }
-            h1 {
-                font-size: 20px;
+            .brand {
+                font-size: 19px;
                 font-weight: 600;
-                letter-spacing: -0.01em;
-                margin-bottom: 10px;
+                letter-spacing: -0.015em;
+                margin-bottom: 6px;
             }
-            .status {
+            .stage {
                 font-size: 13px;
                 color: \(subFg);
-                margin-bottom: 24px;
-                min-height: 20px;
+                margin-bottom: 20px;
+                min-height: 19px;
+                transition: opacity 0.2s ease;
             }
-            .spinner {
-                width: 24px;
-                height: 24px;
-                border: 2.5px solid rgba(185, 113, 71, 0.22);
-                border-top-color: #b97147;
-                border-radius: 50%;
-                margin: 0 auto 20px;
-                animation: spin 0.85s linear infinite;
+            .ink-track {
+                width: 240px;
+                height: 2px;
+                margin: 0 auto 14px;
+                background: \(trackBg);
+                border-radius: 999px;
+                overflow: hidden;
             }
-            .hint {
-                font-size: 12px;
-                color: #6b7182;
+            .ink-fill {
+                height: 100%;
+                width: 14%;
+                border-radius: 999px;
+                background: linear-gradient(90deg, #9e5e3b 0%, #c6834d 65%, #e2ab79 100%);
+                box-shadow: 0 0 10px rgba(198, 131, 77, 0.45);
+                transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
             }
-            @keyframes spin { to { transform: rotate(360deg); } }
+            .log-line {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 11px;
+                color: \(logFg);
+                height: 16px;
+                line-height: 16px;
+                max-width: 420px;
+                margin: 0 auto;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .tip {
+                position: fixed;
+                bottom: 26px;
+                left: 0;
+                right: 0;
+                text-align: center;
+                font-size: 11.5px;
+                color: \(tipFg);
+                padding: 0 24px;
+                z-index: 1;
+            }
+            @keyframes breathe {
+                0%, 100% { opacity: 0.55; transform: scale(0.96); }
+                50% { opacity: 1.0; transform: scale(1.06); }
+            }
         </style>
         </head>
         <body>
-            <div class="card">
+            <div class="paper-grain"></div>
+            <div id="shell" class="shell">
                 \(appIconTag)
-                <h1>\(heading)</h1>
-                <div class="spinner"></div>
-                <div id="status" class="status">\(escaped)</div>
-                <div class="hint">\(hint)</div>
+                <div class="brand">Bistre</div>
+                <div id="stage" class="stage">\(escapedStage)</div>
+                <div class="ink-track"><div id="ink-fill" class="ink-fill"></div></div>
+                <div id="log-line" class="log-line"></div>
             </div>
+            <div class="tip">\(tipText)</div>
+            <script>
+                window.__bistreSetProgress = function(percent, stageText, rawLog) {
+                    var fill = document.getElementById('ink-fill');
+                    if (fill && typeof percent === 'number') {
+                        fill.style.width = Math.max(8, Math.min(100, percent)) + '%';
+                    }
+                    var st = document.getElementById('stage');
+                    if (st && stageText) {
+                        st.textContent = stageText;
+                    }
+                    var lg = document.getElementById('log-line');
+                    if (lg && typeof rawLog === 'string') {
+                        lg.textContent = rawLog;
+                    }
+                };
+                window.__bistreFadeOut = function() {
+                    var fill = document.getElementById('ink-fill');
+                    if (fill) fill.style.width = '100%';
+                    var sh = document.getElementById('shell');
+                    if (sh) sh.classList.add('fade-out');
+                };
+            </script>
         </body>
         </html>
         """
@@ -227,10 +337,19 @@ enum LoadingPageHTML {
                 border-radius: 16px;
                 text-align: center;
             }
-            .app-icon {
+            .icon-wrap {
+                position: relative;
                 width: 80px;
                 height: 80px;
                 margin: 0 auto 16px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+            .icon-glow { display: none; }
+            .app-icon {
+                width: 80px;
+                height: 80px;
                 display: block;
                 object-fit: contain;
             }
