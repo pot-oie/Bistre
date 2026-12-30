@@ -20,7 +20,6 @@ final class InvokeWebView: WKWebView {
             guard let id = item.identifier?.rawValue else { return false }
             return Self.blockedMenuIdentifiers.contains(id)
         }
-        // Clean up leading/trailing or duplicate separators left behind
         while let first = menu.items.first, first.isSeparatorItem {
             menu.removeItem(first)
         }
@@ -32,11 +31,13 @@ final class InvokeWebView: WKWebView {
 }
 
 final class MainWebWindowController: NSWindowController, NSWindowDelegate {
+    private let containerView = NSView()
     let webView: InvokeWebView
+    private var splashWebView: WKWebView?
     let bridge = WebViewBridge()
 
     private var hasLoadedApp = false
-    private var isShowingStartingPage = false
+    private var awaitingReveal = false
     private var highestStartProgress: Int = 14
     private var currentZoom: CGFloat = CGFloat(ConfigStore.shared.webPageZoom)
 
@@ -61,7 +62,17 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         webView.setValue(false, forKey: "drawsBackground")
         webView.isInspectable = ConfigStore.shared.webInspectorEnabled
         webView.pageZoom = CGFloat(ConfigStore.shared.webPageZoom)
+        webView.translatesAutoresizingMaskIntoConstraints = false
         self.webView = webView
+
+        containerView.wantsLayer = true
+        containerView.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: containerView.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor)
+        ])
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 920),
@@ -76,7 +87,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         window.backgroundColor = Self.colorFromHex(ConfigStore.shared.savedThemeHex)
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
-        window.contentView = webView
+        window.contentView = containerView
 
         if !window.setFrameUsingName("BistreMainWindow") {
             window.center()
@@ -95,6 +106,9 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         bridge.onDidFinishNavigation = { [weak self] in
             guard let self = self else { return }
             self.webView.pageZoom = self.currentZoom
+            if self.awaitingReveal {
+                self.revealWorkspaceFromSplash()
+            }
         }
         webView.uiDelegate = bridge
         webView.navigationDelegate = bridge
@@ -169,16 +183,72 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    // MARK: - Overlay Splash Management
+    private func ensureSplashOverlay() -> WKWebView {
+        if let existing = splashWebView {
+            existing.alphaValue = 1.0
+            return existing
+        }
+        let cfg = WKWebViewConfiguration()
+        let overlay = WKWebView(frame: .zero, configuration: cfg)
+        overlay.setValue(false, forKey: "drawsBackground")
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.wantsLayer = true
+        overlay.alphaValue = 1.0
+
+        containerView.addSubview(overlay, positioned: .above, relativeTo: webView)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: containerView.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: containerView.trailingAnchor)
+        ])
+        splashWebView = overlay
+        return overlay
+    }
+
+    private func removeSplashImmediately() {
+        awaitingReveal = false
+        splashWebView?.removeFromSuperview()
+        splashWebView = nil
+    }
+
+    private func revealWorkspaceFromSplash() {
+        guard awaitingReveal else { return }
+        awaitingReveal = false
+        guard let overlay = splashWebView else { return }
+
+        overlay.evaluateJavaScript(
+            "if (window.__bistreSetProgress) window.__bistreSetProgress(100, null, '');",
+            completionHandler: nil
+        )
+
+        // Allow React SPA a brief frame to paint its themed root before cross-dissolving the splash
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+            guard let self = self, let currentOverlay = self.splashWebView, currentOverlay === overlay else { return }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.26
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                currentOverlay.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                guard let self = self, self.splashWebView === currentOverlay else { return }
+                currentOverlay.removeFromSuperview()
+                self.splashWebView = nil
+            })
+        }
+    }
+
     // MARK: - Content Control
     func showStartingPage(status: String = L10n.t("正在唤醒本地引擎…", "Waking up local engine…")) {
         hasLoadedApp = false
-        isShowingStartingPage = true
+        awaitingReveal = false
         highestStartProgress = 14
-        webView.loadHTMLString(LoadingPageHTML.startingHTML(stageText: status), baseURL: nil)
+        let overlay = ensureSplashOverlay()
+        overlay.loadHTMLString(LoadingPageHTML.startingHTML(stageText: status), baseURL: nil)
     }
 
     func updateStartingProgress(percent: Int, stageText: String?, rawLog: String) {
-        guard !hasLoadedApp && isShowingStartingPage else { return }
+        guard let overlay = splashWebView else { return }
         let clamped = max(highestStartProgress, min(98, percent))
         highestStartProgress = clamped
         let cleanedLog = LogRingBuffer.stripANSI(rawLog)
@@ -188,7 +258,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         let payload: [Any] = [clamped, stageText ?? "", cleanedLog]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript(
+        overlay.evaluateJavaScript(
             "if (window.__bistreSetProgress) { var p = \(json); window.__bistreSetProgress(p[0], p[1] || null, p[2]); }",
             completionHandler: nil
         )
@@ -196,7 +266,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     func showErrorPage(title: String, detail: String, showPreferencesButton: Bool = false) {
         hasLoadedApp = false
-        isShowingStartingPage = false
+        removeSplashImmediately()
         webView.loadHTMLString(
             LoadingPageHTML.errorHTML(title: title, detail: detail, showPreferencesButton: showPreferencesButton),
             baseURL: nil
@@ -205,7 +275,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     func showOnboardingPage(currentPath: String) {
         hasLoadedApp = false
-        isShowingStartingPage = false
+        removeSplashImmediately()
         webView.loadHTMLString(LoadingPageHTML.onboardingHTML(currentPath: currentPath), baseURL: nil)
     }
 
@@ -213,20 +283,26 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         if hasLoadedApp && !force {
             return
         }
-        let wasStarting = isShowingStartingPage
         hasLoadedApp = true
-        isShowingStartingPage = false
         webView.pageZoom = currentZoom
 
-        if wasStarting {
-            webView.evaluateJavaScript("if (window.__bistreFadeOut) window.__bistreFadeOut();", completionHandler: nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                guard let self = self, self.hasLoadedApp else { return }
-                self.webView.load(URLRequest(url: ConfigStore.shared.baseURL))
+        if splashWebView != nil {
+            awaitingReveal = true
+            updateStartingProgress(
+                percent: 96,
+                stageText: L10n.t("画布就绪，正在进入…", "Canvas ready, entering workspace…"),
+                rawLog: ""
+            )
+            // Safety fallback in case didFinish takes unexpectedly long
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                if self?.awaitingReveal == true {
+                    self?.revealWorkspaceFromSplash()
+                }
             }
-        } else {
-            webView.load(URLRequest(url: ConfigStore.shared.baseURL))
         }
+
+        // Load InvokeAI silently behind the splash overlay
+        webView.load(URLRequest(url: ConfigStore.shared.baseURL))
     }
 
     func reload() {
