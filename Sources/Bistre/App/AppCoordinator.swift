@@ -12,6 +12,7 @@ final class AppCoordinator: NSObject {
     let preferencesWindowController: PreferencesWindowController
     let statusBarController: StatusBarController
     let installFlow: InvokeInstallFlow
+    let updateScheduler: UpdateScheduler
 
     private var state: ServiceState = .idle {
         didSet {
@@ -65,6 +66,7 @@ final class AppCoordinator: NSObject {
             invokeUpdater: invokeUpdater,
             mainWindowController: mainWindowController
         )
+        self.updateScheduler = UpdateScheduler(invokeUpdater: invokeUpdater)
 
         super.init()
         wireCallbacks()
@@ -82,6 +84,38 @@ final class AppCoordinator: NSObject {
         installFlow.onShowConsole = { [weak self] in self?.showConsoleWindow() }
         installFlow.onShowPreferences = { [weak self] in self?.showPreferences() }
         installFlow.onUpdateState = { [weak self] newState in self?.state = newState }
+        installFlow.onClearPendingUpdate = { [weak self] target in
+            self?.updateScheduler.clearPending(target: target)
+        }
+
+        updateScheduler.runningInvokeVersionProvider = { [weak self] in
+            switch self?.state {
+            case .running(_, let v), .externalAttached(let v): return v
+            default: return nil
+            }
+        }
+        updateScheduler.isMainWindowVisibleProvider = { [weak self] in
+            self?.mainWindowController.isMainWindowVisible ?? false
+        }
+        updateScheduler.onPendingUpdatesChanged = { [weak self] bistre, invoke in
+            self?.statusBarController.updatePendingUpdates(bistre: bistre, invoke: invoke)
+        }
+        updateScheduler.onShowToast = { [weak self] title, subtitle, target in
+            self?.mainWindowController.showUpdateToast(
+                title: title,
+                subtitle: subtitle,
+                actionTitle: L10n.t("查看", "View"),
+                onAction: { [weak self] in
+                    self?.openPendingUpdate(target: target)
+                },
+                onDismiss: { [weak self] in
+                    self?.updateScheduler.markToastDismissed()
+                }
+            )
+        }
+        updateScheduler.onDismissToast = { [weak self] in
+            self?.mainWindowController.dismissUpdateToast(animated: true)
+        }
 
         processManager.onUnexpectedExit = { [weak self] code in
             guard let self = self else { return }
@@ -116,6 +150,7 @@ final class AppCoordinator: NSObject {
 
         mainWindowController.onWindowDidBecomeKey = { [weak self] in
             self?.clearUnreadCompletion()
+            self?.updateScheduler.presentPendingToastIfNeeded()
         }
         mainWindowController.onZoomChanged = { [weak self] percent in
             self?.actualSizeMenuItem?.title = MenuBuilder.actualSizeTitle(percent: percent)
@@ -162,6 +197,7 @@ final class AppCoordinator: NSObject {
         statusBarController.onOpenPreferences = { [weak self] in self?.showPreferences() }
         statusBarController.onCheckInvokeUpdates = { [weak self] in self?.checkInvokeAIUpdates() }
         statusBarController.onCheckUpdates = { [weak self] in self?.checkForUpdates() }
+        statusBarController.onOpenPendingUpdate = { [weak self] target in self?.openPendingUpdate(target: target) }
         statusBarController.onShowAbout = { [weak self] in self?.showAbout() }
         statusBarController.onQuit = { NSApp.terminate(nil) }
 
@@ -177,6 +213,7 @@ final class AppCoordinator: NSObject {
             self.systemEvents.setGlobalHotkeyEnabled(cfg.globalHotkeyEnabled)
             self.logBuffer.updateLogFilePath(cfg.logFilePath)
             self.syncPowerAssertion()
+            self.updateScheduler.handleSettingsChanged()
             self.rebuildMenusAndLocalization()
             self.syncUIWithState()
             if needsRestart {
@@ -227,6 +264,7 @@ final class AppCoordinator: NSObject {
                     self.startService()
                 }
                 self.healthMonitor.start(interval: 1.5)
+                self.updateScheduler.start()
             }
         }
     }
@@ -307,6 +345,7 @@ final class AppCoordinator: NSObject {
     func shutdown() {
         mainWindowController.persistWindowState()
         consoleWindowController.persistWindowState()
+        updateScheduler.stop()
         healthMonitor.stop()
         powerAssertion.release()
         systemEvents.setGlobalHotkeyEnabled(false)
@@ -481,6 +520,40 @@ final class AppCoordinator: NSObject {
         }
         if NSApp.dockTile.badgeLabel != nil {
             NSApp.dockTile.badgeLabel = nil
+        }
+    }
+
+    private func openPendingUpdate(target: UpdateTarget?) {
+        if target == nil, let b = updateScheduler.pendingBistre, let inv = updateScheduler.pendingInvoke {
+            installFlow.presentCombinedUpdateAlert(bistre: b, invoke: inv, queueState: queueState)
+            return
+        }
+
+        switch target {
+        case .bistre:
+            if let update = updateScheduler.pendingBistre {
+                installFlow.presentBistreUpdateAlert(
+                    currentVersion: update.currentVersion ?? AboutWindowController.appVersionString,
+                    latestVersion: update.latestVersion,
+                    releaseURL: update.releaseURL
+                )
+            } else {
+                checkForUpdates()
+            }
+        case .invokeAI:
+            if let update = updateScheduler.pendingInvoke {
+                installFlow.presentInvokeUpdateAlert(
+                    currentVersion: update.currentVersion,
+                    latestVersion: update.latestVersion,
+                    sourceLabel: update.sourceLabel,
+                    releaseNotesURL: update.releaseURL,
+                    queueState: queueState
+                )
+            } else {
+                checkInvokeAIUpdates()
+            }
+        case nil:
+            checkForUpdates()
         }
     }
 

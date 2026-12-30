@@ -28,6 +28,51 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent Bistre.app Bistre-macOS-arm64.zip
           shasum -a 256 Bistre-macOS-arm64.zip > Bistre-macOS-arm64.zip.sha256
 
+      - name: Generate Sparkle appcast.xml
+        if: startsWith(github.ref, 'refs/tags/v') && env.SPARKLE_ED_PRIVATE_KEY != ''
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)"
+          PUB_DATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+
+          SPARKLE_VER="2.11.2"
+          curl -sSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VER}/Sparkle-${SPARKLE_VER}.tar.xz" -o /tmp/sparkle.tar.xz
+          mkdir -p /tmp/sparkle-tools
+          tar -xf /tmp/sparkle.tar.xz -C /tmp/sparkle-tools ./bin/sign_update
+
+          KEY_FILE="$(mktemp)"
+          printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$KEY_FILE"
+          SIG_ATTRS="$(/tmp/sparkle-tools/bin/sign_update --ed-key-file "$KEY_FILE" dist/Bistre-macOS-arm64.zip)"
+          rm -f "$KEY_FILE"
+
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Bistre-macOS-arm64.zip"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+
+          cat > dist/appcast.xml <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <channel>
+              <title>Bistre Updates</title>
+              <link>${RELEASE_URL}</link>
+              <description>Most recent releases of Bistre.</description>
+              <language>en</language>
+              <item>
+                <title>Bistre v${SHORT_VER}</title>
+                <pubDate>${PUB_DATE}</pubDate>
+                <sparkle:version>${BUILD_VER}</sparkle:version>
+                <sparkle:shortVersionString>${SHORT_VER}</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+                <sparkle:releaseNotesLink>${RELEASE_URL}</sparkle:releaseNotesLink>
+                <enclosure url="${DOWNLOAD_URL}" ${SIG_ATTRS} type="application/octet-stream" />
+              </item>
+            </channel>
+          </rss>
+          EOF
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -35,4 +80,6 @@ jobs:
           files: |
             dist/Bistre-macOS-arm64.zip
             dist/Bistre-macOS-arm64.zip.sha256
+            dist/appcast.xml
+          fail_on_unmatched_files: false
           generate_release_notes: true

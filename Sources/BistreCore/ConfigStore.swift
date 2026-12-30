@@ -96,6 +96,12 @@ public final class ConfigStore {
         static let customPyPIIndexURL = "invoke.customPyPIIndexURL"
         static let hfMirrorPreset = "invoke.hfMirrorPreset"
         static let customHFEndpoint = "invoke.customHFEndpoint"
+        static let downloadProxy = "invoke.downloadProxy"
+        static let autoCheckUpdates = "invoke.autoCheckUpdates"
+        static let lastBistreUpdateCheckAt = "invoke.lastBistreUpdateCheckAt"
+        static let lastInvokeUpdateCheckAt = "invoke.lastInvokeUpdateCheckAt"
+        static let ignoredBistreVersion = "invoke.ignoredBistreVersion"
+        static let ignoredInvokeVersion = "invoke.ignoredInvokeVersion"
         static let savedWindowFrame = "invoke.mainWindowFrame"
         static let savedWindowFullScreen = "invoke.mainWindowFullScreen"
         static let savedConsoleFrame = "invoke.consoleWindowFrame"
@@ -265,6 +271,73 @@ public final class ConfigStore {
         set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.customHFEndpoint) }
     }
 
+    /// Optional proxy URL injected as INVOKEAI_DOWNLOAD_PROXY for InvokeAI's model downloader.
+    public var downloadProxy: String {
+        get { defaults.string(forKey: Keys.downloadProxy) ?? "" }
+        set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.downloadProxy) }
+    }
+
+    public var effectiveDownloadProxy: String? {
+        Self.normalizedProxyURL(downloadProxy)
+    }
+
+    /// Pure normalization helper: trims whitespace, strips trailing slashes, and prepends `http://` when no scheme is provided.
+    public static func normalizedProxyURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let stripped = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !stripped.isEmpty else { return nil }
+        if stripped.contains("://") {
+            return stripped
+        }
+        return "http://\(stripped)"
+    }
+
+    /// Redacts embedded credentials (e.g. `http://user:pass@host:port` -> `http://***@host:port`) for diagnostics/logs.
+    public static func redactedProxyURL(_ proxy: String) -> String {
+        guard var components = URLComponents(string: proxy) else { return proxy }
+        if components.user != nil || components.password != nil {
+            components.user = "***"
+            components.password = nil
+            return components.string ?? proxy
+        }
+        return proxy
+    }
+
+    public var autoCheckUpdates: Bool {
+        get {
+            if defaults.object(forKey: Keys.autoCheckUpdates) == nil { return true }
+            return defaults.bool(forKey: Keys.autoCheckUpdates)
+        }
+        set { defaults.set(newValue, forKey: Keys.autoCheckUpdates) }
+    }
+
+    public var lastBistreUpdateCheckAt: TimeInterval {
+        get { defaults.double(forKey: Keys.lastBistreUpdateCheckAt) }
+        set { defaults.set(newValue, forKey: Keys.lastBistreUpdateCheckAt) }
+    }
+
+    public var lastInvokeUpdateCheckAt: TimeInterval {
+        get { defaults.double(forKey: Keys.lastInvokeUpdateCheckAt) }
+        set { defaults.set(newValue, forKey: Keys.lastInvokeUpdateCheckAt) }
+    }
+
+    public var ignoredBistreVersion: String? {
+        get {
+            let v = defaults.string(forKey: Keys.ignoredBistreVersion)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (v?.isEmpty == false) ? v : nil
+        }
+        set { defaults.set(newValue, forKey: Keys.ignoredBistreVersion) }
+    }
+
+    public var ignoredInvokeVersion: String? {
+        get {
+            let v = defaults.string(forKey: Keys.ignoredInvokeVersion)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (v?.isEmpty == false) ? v : nil
+        }
+        set { defaults.set(newValue, forKey: Keys.ignoredInvokeVersion) }
+    }
+
     public var savedWindowFrame: String? {
         get { defaults.string(forKey: Keys.savedWindowFrame) }
         set { defaults.set(newValue, forKey: Keys.savedWindowFrame) }
@@ -304,7 +377,7 @@ public final class ConfigStore {
         return raw?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
-    /// Environment variables for configured PyPI & Hugging Face mirrors.
+    /// Environment variables for configured PyPI & Hugging Face mirrors and optional InvokeAI download proxy.
     /// Injected into invokeai-web, interactive terminals, and InvokeAI updater processes.
     public func mirrorEnvironmentVariables() -> [String: String] {
         var env: [String: String] = [:]
@@ -315,6 +388,9 @@ public final class ConfigStore {
         }
         if let hf = effectiveHFEndpoint {
             env["HF_ENDPOINT"] = hf
+        }
+        if let proxy = effectiveDownloadProxy {
+            env["INVOKEAI_DOWNLOAD_PROXY"] = proxy
         }
         return env
     }

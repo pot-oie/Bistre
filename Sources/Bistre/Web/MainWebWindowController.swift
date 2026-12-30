@@ -36,6 +36,8 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     let webView: InvokeWebView
     private var splashContainer: NSView?
     private var splashWebView: WKWebView?
+    private var updateToastView: UpdateToastView?
+    private var updateToastBottomConstraint: NSLayoutConstraint?
     let bridge = WebViewBridge()
 
     private var hasLoadedApp = false
@@ -52,6 +54,11 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     var currentZoomPercent: Int {
         Int((currentZoom * 100).rounded())
+    }
+
+    var isMainWindowVisible: Bool {
+        guard let win = window else { return false }
+        return win.isVisible && !win.isMiniaturized
     }
 
     init() {
@@ -561,5 +568,67 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     func setWebInspectorEnabled(_ enabled: Bool) {
         webView.isInspectable = enabled
+    }
+
+    // MARK: - In-App Update Toast
+    func showUpdateToast(
+        title: String,
+        subtitle: String,
+        actionTitle: String,
+        onAction: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        dismissUpdateToast(animated: false)
+
+        let toast = UpdateToastView()
+        toast.configure(title: title, subtitle: subtitle, actionTitle: actionTitle)
+        toast.onAction = { [weak self] in
+            self?.dismissUpdateToast(animated: true)
+            onAction()
+        }
+        toast.onDismiss = { [weak self] in
+            self?.dismissUpdateToast(animated: true)
+            onDismiss()
+        }
+        toast.alphaValue = 0
+
+        containerView.addSubview(toast)
+        let bottomConstraint = toast.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -10)
+        NSLayoutConstraint.activate([
+            toast.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -18),
+            bottomConstraint
+        ])
+        containerView.layoutSubtreeIfNeeded()
+
+        self.updateToastView = toast
+        self.updateToastBottomConstraint = bottomConstraint
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            toast.animator().alphaValue = 1.0
+            bottomConstraint.animator().constant = -18
+        }
+    }
+
+    func dismissUpdateToast(animated: Bool = true) {
+        guard let toast = updateToastView else { return }
+        let bottomConstraint = updateToastBottomConstraint
+        updateToastView = nil
+        updateToastBottomConstraint = nil
+
+        if !animated {
+            toast.removeFromSuperview()
+            return
+        }
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            toast.animator().alphaValue = 0
+            bottomConstraint?.animator().constant = -10
+        }, completionHandler: {
+            toast.removeFromSuperview()
+        })
     }
 }

@@ -75,22 +75,23 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `Bistre/App/` | `AppDelegate.swift` | Forward macOS application lifecycle hooks to `AppCoordinator` | Contain business logic or UI layout |
 | `Bistre/App/` | `AppCoordinator.swift` | Own `ServiceState`, wire callbacks, coordinate startup/wake/quit and resource sync | Directly manipulate `Process`, `URLSession`, `WKWebView`, or inline menu/install wizards |
-| `Bistre/App/` | `InvokeInstallFlow.swift` | Orchestrate folder picking, fresh install/resume, InvokeAI upgrades, and Bistre update alerts | Manage process groups or poll health directly |
+| `Bistre/App/` | `InvokeInstallFlow.swift` | Orchestrate folder picking, fresh install/resume, InvokeAI upgrades, and Bistre update alerts (with Skip This Version) | Manage process groups or poll health directly |
+| `Bistre/App/` | `UpdateScheduler.swift` / `SparkleUpdaterBridge.swift` | Delayed startup & 24h low-frequency silent update checks (with `Timer.tolerance`), driving menu bar hints and in-app toast; thin Sparkle 2 wrapper (dormant unless `SUPublicEDKey` is configured in `.app`) | Present modal `NSAlert` or hold window controllers directly |
 | `Bistre/App/` | `SystemEventMonitor.swift` | Observe `NSWorkspace.didWakeNotification` and manage Carbon global hotkey (`⌃⌥I`) | Manipulate windows directly |
-| `BistreCore/` | `ConfigStore.swift` | Define persistence keys, defaults (`~/InvokeAI`), PyPI/HF mirror presets & env builder, and derived URLs/paths (injectable `UserDefaults`) | Depend on AppKit/UI layers |
+| `BistreCore/` | `ConfigStore.swift` | Define persistence keys, defaults (`~/InvokeAI`), PyPI/HF mirror presets, `INVOKEAI_DOWNLOAD_PROXY` env builder, auto-update/skip-version keys, and derived URLs/paths (injectable `UserDefaults`) | Depend on AppKit/UI layers |
 | `BistreCore/` | `BackendProcessManager.swift` | Lock-guarded `invokeai-web` process group launch, mirror env injection, pipe capture, graceful stop (`SIGTERM` → `SIGKILL`), startup progress classifier | Hold windows or present alerts |
 | `BistreCore/` | `InvokeUpdater.swift` | Fresh InvokeAI installation (`uv` / `pip`), rate-limit-free version detection (Mirror Simple API / PyPI JSON / GitHub web redirect), pre-upgrade `invokeai.db` backup, lock-guarded state & pure parsers | Present alerts or manipulate windows directly |
-| `BistreCore/` | `AppUpdateChecker.swift` | Rate-limit-free Bistre update check (prefers GitHub `/releases/latest` redirect with API fallback), returning structured results | Import `Cocoa` or present `NSAlert` |
+| `BistreCore/` | `AppUpdateChecker.swift` / `UpdatePolicy.swift` | Rate-limit-free Bistre update check (prefers GitHub `/releases/latest` redirect with API fallback) and pure auto-check throttling / skipped-version policy | Import `Cocoa` or present `NSAlert` |
 | `BistreCore/` | `SemVer.swift` | Shared semantic version comparator used by `InvokeUpdater` and `AppUpdateChecker` | Duplicate version comparison logic |
 | `BistreCore/` | `HealthMonitor.swift` | All local HTTP/TCP probes (health, port conflict, queue busy status) and pure JSON payload parsers | Start or stop processes directly |
 | `BistreCore/` | `LogRingBuffer.swift` | Thread-safe bounded ring buffer (5,000 lines), async disk writes to `~/Library/Logs/Bistre/invokeai.log` with runtime 10 MB rotation | Perform file I/O on the main thread |
 | `BistreCore/` | `PowerAndMetrics.swift` | `IOPMAssertion` sleep guard, process-tree `ri_phys_footprint` (CPU + MPS) & session peak tracking, Mach `host_statistics64` system memory & pressure | Directly mutate UI controls |
-| `BistreCore/` | `NetworkAndDiagnostics.swift` | Filesystem-only latest output lookup, LAN IP, `lsof` port occupant lookup & pure parsers, diagnostics bundle builder | Depend on `NSPasteboard` or UI controls |
+| `BistreCore/` | `NetworkAndDiagnostics.swift` | Filesystem-only latest output lookup, LAN IP, macOS system proxy detection & pure parser, `lsof` port occupant lookup & pure parsers, diagnostics bundle builder | Depend on `NSPasteboard` or UI controls |
 | `BistreCore/` | `L10n.swift` | Bilingual EN/ZH string resolution with live switching | Depend on UI controllers |
 | `Bistre/Web/` | `MainWebWindowController.swift` | `InvokeWebView` context menu pruning, overlay splash cross-dissolve with SPA readiness probe, hide-on-close lifecycle, window frame & fullscreen persistence, zoom HUD & deduplicated theme application | Manage backend processes |
 | `Bistre/Web/` | `WebViewBridge.swift` | `WKUIDelegate`, `WKNavigationDelegate`, `WKDownloadDelegate`, `WKScriptMessageHandler`, injected scripts, separate last upload/export folder memory | Rely on private InvokeAI React/CSS class names |
 | `Bistre/Web/` | `LoadingPageHTML.swift` / `OnboardingPageHTML.swift` | Dependency-free inline HTML templates for startup, install progress, error, and onboarding pages | Hardcode backgrounds that ignore saved theme |
-| `Bistre/UI/` | `NonactivatingPanel.swift` | Reusable `.nonactivatingPanel` `NSPanel` subclass so auxiliary panels never pull the main window forward | Hold business logic |
+| `Bistre/UI/` | `NonactivatingPanel.swift` / `UpdateToastView.swift` / `UpdateWindowController.swift` | Reusable `.nonactivatingPanel` `NSPanel` subclass, bottom-right native frosted in-app update toast, and centered Sparkle-style update panel unifying single/dual updates | Hold business logic |
 | `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` / `AboutWindowController.swift` | Main menu bar & Dock menu assembly, AppKit image clipboard writing, lazily created native whitespace "About Bistre" version panel (following [DESIGN.md](DESIGN.md)) | Own service state machine logic |
 | `Bistre/UI/` | `StatusBarController.swift` | Vector 18×18pt 6-state status icon rendering, native segmented memory progress view (on-demand `menuWillOpen` refresh), compact high-frequency menu + Tools & Updates submenu | Add noisy menu item icons or emojis |
 | `Bistre/UI/` | `ConsoleWindowController.swift` | Subscribe to `LogRingBuffer`, persist panel frame, colorize log levels, filter by keyword, display RSS summary, copy diagnostics report | Store unbounded log copies |
@@ -154,8 +155,8 @@ stateDiagram-v2
 - Never block `contextmenu` globally in JS (which would break InvokeAI's own canvas context menus).
 - Instead, prune browser-centric items (`WKMenuItemIdentifierReload`, `GoBack`, `GoForward`, etc.) natively inside `InvokeWebView.willOpenMenu(_:with:)`.
 
-### 5.6 Mirror Injection & Rate-Limit-Free InvokeAI Updates
-- `ConfigStore.mirrorEnvironmentVariables()` serves as the single source of truth for `PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, and `HF_ENDPOINT`, consumed consistently by `BackendProcessManager`, `InvokeUpdater`, and `TerminalLauncher`.
+### 5.6 Mirror Injection, Download Proxy & Rate-Limit-Free Updates
+- `ConfigStore.mirrorEnvironmentVariables()` serves as the single source of truth for `PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `HF_ENDPOINT`, and optional `INVOKEAI_DOWNLOAD_PROXY`, consumed consistently by `BackendProcessManager`, `InvokeUpdater`, and `TerminalLauncher`. HF Mirror and Download Proxy are complementary (HF Mirror accelerates Hugging Face directly without consuming proxy traffic, while `INVOKEAI_DOWNLOAD_PROXY` non-invasively covers Civitai/direct URLs without touching `invokeai.yaml`).
 - `InvokeUpdater` never calls `api.github.com` (avoiding the 60 req/hr anonymous IP limit on shared proxies): it queries the configured PyPI mirror's PEP 503 Simple index first, falls back to `pypi.org/pypi/invokeai/json`, and uses a `HEAD` redirect on `github.com/.../releases/latest` as a final fallback.
 - Before executing `uv pip install --upgrade invokeai` (or `python -m pip` fallback), `InvokeUpdater` backs up `databases/invokeai.db` with the previous version and timestamp.
 

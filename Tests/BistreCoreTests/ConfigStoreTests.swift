@@ -54,4 +54,33 @@ final class ConfigStoreTests: XCTestCase {
         store.webPageZoom = 5.0
         XCTAssertEqual(store.webPageZoom, 2.0, accuracy: 0.001)
     }
+
+    func testDownloadProxyNormalizationAndEnvTable() {
+        let cases: [(raw: String, expected: String?)] = [
+            ("", nil),
+            ("   ", nil),
+            ("127.0.0.1:7890", "http://127.0.0.1:7890"),
+            ("  http://127.0.0.1:7890/  ", "http://127.0.0.1:7890"),
+            ("https://proxy.example.com:8443///", "https://proxy.example.com:8443"),
+            ("socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080")
+        ]
+        for c in cases {
+            XCTAssertEqual(ConfigStore.normalizedProxyURL(c.raw), c.expected)
+        }
+
+        store.downloadProxy = "127.0.0.1:7890"
+        XCTAssertEqual(store.mirrorEnvironmentVariables()["INVOKEAI_DOWNLOAD_PROXY"], "http://127.0.0.1:7890")
+
+        store.downloadProxy = ""
+        XCTAssertNil(store.mirrorEnvironmentVariables()["INVOKEAI_DOWNLOAD_PROXY"])
+
+        XCTAssertEqual(
+            ConfigStore.redactedProxyURL("http://alice:secret@127.0.0.1:7890"),
+            "http://***@127.0.0.1:7890"
+        )
+        XCTAssertEqual(
+            ConfigStore.redactedProxyURL("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        )
+    }
 }

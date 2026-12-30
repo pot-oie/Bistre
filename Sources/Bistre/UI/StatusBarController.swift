@@ -7,12 +7,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let resourceMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let memoryView = MemoryStatusMenuView(frame: NSRect(x: 0, y: 0, width: 276, height: 50))
     private let lanURLMenuItem = NSMenuItem(title: "", action: #selector(handleCopyLAN), keyEquivalent: "")
+    private let updateBannerMenuItem = NSMenuItem(title: "", action: #selector(handleOpenPendingUpdate), keyEquivalent: "")
     private let toggleMenuItem = NSMenuItem(title: "", action: #selector(handleToggle), keyEquivalent: "")
+    private weak var checkInvokeMenuItem: NSMenuItem?
+    private weak var checkBistreMenuItem: NSMenuItem?
 
     private var serviceState: ServiceState = .idle
     private var queueState: QueueActivityState = .idle
     private var lastSnapshot: ResourceSnapshot?
     private var lastLANURL: String?
+    private var pendingBistreUpdate: AvailableUpdate?
+    private var pendingInvokeUpdate: AvailableUpdate?
 
     // Lightweight low-frequency breathing timer (only runs during starting/stopping/busy)
     private var pulseTimer: Timer?
@@ -36,6 +41,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onOpenPreferences: (() -> Void)?
     var onCheckInvokeUpdates: (() -> Void)?
     var onCheckUpdates: (() -> Void)?
+    var onOpenPendingUpdate: ((UpdateTarget?) -> Void)?
     var onShowAbout: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -73,6 +79,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         lanURLMenuItem.isHidden = true
         menu.addItem(lanURLMenuItem)
 
+        updateBannerMenuItem.target = self
+        updateBannerMenuItem.isHidden = true
+        menu.addItem(updateBannerMenuItem)
+
         menu.addItem(.separator())
 
         menu.addItem(makeItem(L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain), key: "1"))
@@ -93,8 +103,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         toolsMenu.addItem(makeItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(handleOpenRoot), key: ""))
         toolsMenu.addItem(makeItem(L10n.t("在默认浏览器中打开", "Open in Default Browser"), action: #selector(handleOpenBrowser), key: ""))
         toolsMenu.addItem(.separator())
-        toolsMenu.addItem(makeItem(L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…"), action: #selector(handleCheckInvokeUpdates), key: ""))
-        toolsMenu.addItem(makeItem(L10n.t("检查 Bistre 更新…", "Check Bistre Updates…"), action: #selector(handleCheckUpdates), key: ""))
+        let invokeUpdateItem = makeItem(L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…"), action: #selector(handleCheckInvokeUpdates), key: "")
+        let bistreUpdateItem = makeItem(L10n.t("检查 Bistre 更新…", "Check Bistre Updates…"), action: #selector(handleCheckUpdates), key: "")
+        checkInvokeMenuItem = invokeUpdateItem
+        checkBistreMenuItem = bistreUpdateItem
+        toolsMenu.addItem(invokeUpdateItem)
+        toolsMenu.addItem(bistreUpdateItem)
         toolsMenu.addItem(.separator())
         let version = AboutWindowController.appVersionString
         toolsMenu.addItem(makeItem(L10n.t("关于 Bistre (v\(version))…", "About Bistre (v\(version))…"), action: #selector(handleShowAbout), key: ""))
@@ -107,6 +121,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         statusItem.menu = menu
         updateState(service: serviceState, queue: queueState)
         updateMetrics(snapshot: lastSnapshot, lanURL: lastLANURL)
+        updatePendingUpdates(bistre: pendingBistreUpdate, invoke: pendingInvokeUpdate)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -158,6 +173,51 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             lanURLMenuItem.isHidden = false
         } else {
             lanURLMenuItem.isHidden = true
+        }
+    }
+
+    func updatePendingUpdates(bistre: AvailableUpdate?, invoke: AvailableUpdate?) {
+        self.pendingBistreUpdate = bistre
+        self.pendingInvokeUpdate = invoke
+
+        if let inv = invoke {
+            checkInvokeMenuItem?.title = L10n.t(
+                "检查 InvokeAI 更新… (新版本 v\(inv.latestVersion))",
+                "Check InvokeAI Updates… (v\(inv.latestVersion))"
+            )
+        } else {
+            checkInvokeMenuItem?.title = L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…")
+        }
+
+        if let b = bistre {
+            checkBistreMenuItem?.title = L10n.t(
+                "检查 Bistre 更新… (新版本 v\(b.latestVersion))",
+                "Check Bistre Updates… (v\(b.latestVersion))"
+            )
+        } else {
+            checkBistreMenuItem?.title = L10n.t("检查 Bistre 更新…", "Check Bistre Updates…")
+        }
+
+        if let b = bistre, let inv = invoke {
+            updateBannerMenuItem.title = L10n.t(
+                "新版本可用：Bistre v\(b.latestVersion) · InvokeAI v\(inv.latestVersion)…",
+                "Updates Available: Bistre v\(b.latestVersion) · InvokeAI v\(inv.latestVersion)…"
+            )
+            updateBannerMenuItem.isHidden = false
+        } else if let b = bistre {
+            updateBannerMenuItem.title = L10n.t(
+                "发现新版本：Bistre v\(b.latestVersion)…",
+                "Update Available: Bistre v\(b.latestVersion)…"
+            )
+            updateBannerMenuItem.isHidden = false
+        } else if let inv = invoke {
+            updateBannerMenuItem.title = L10n.t(
+                "发现新版本：InvokeAI v\(inv.latestVersion)…",
+                "Update Available: InvokeAI v\(inv.latestVersion)…"
+            )
+            updateBannerMenuItem.isHidden = false
+        } else {
+            updateBannerMenuItem.isHidden = true
         }
     }
 
@@ -257,7 +317,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 : NSColor.labelColor
 
             // Calligraphic Ensō Ring with pronounced stroke-weight taper embracing the 45° signal dot
-            let center = NSPoint(x: 8.7, y: 8.7)
+            // Optical vertical centering: compensate for thicker top-left stroke vs bottom-right gap
+            let center = NSPoint(x: 8.7, y: 9.4)
             let midR: CGFloat = 5.75
             let steps = 64
             let startDeg: Double = 74.0
@@ -289,7 +350,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
             if let dotColor = style.dotColor {
                 // Signal dot rests naturally inside the 45° Ensō gap
-                let dotRect = NSRect(x: 11.9, y: 11.9, width: 4.1, height: 4.1)
+                let dotRect = NSRect(x: 11.9, y: 12.6, width: 4.1, height: 4.1)
                 dotColor.withAlphaComponent(dotAlpha).setFill()
                 NSBezierPath(ovalIn: dotRect).fill()
             }
@@ -314,6 +375,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleOpenPrefs() { onOpenPreferences?() }
     @objc private func handleCheckInvokeUpdates() { onCheckInvokeUpdates?() }
     @objc private func handleCheckUpdates() { onCheckUpdates?() }
+    @objc private func handleOpenPendingUpdate() {
+        if pendingBistreUpdate != nil && pendingInvokeUpdate != nil {
+            onOpenPendingUpdate?(nil)
+        } else if pendingBistreUpdate != nil {
+            onOpenPendingUpdate?(.bistre)
+        } else if pendingInvokeUpdate != nil {
+            onOpenPendingUpdate?(.invokeAI)
+        }
+    }
     @objc private func handleShowAbout() { onShowAbout?() }
     @objc private func handleQuit() { onQuit?() }
 }

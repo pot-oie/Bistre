@@ -1,3 +1,4 @@
+import CFNetwork
 import Darwin
 import Foundation
 
@@ -129,6 +130,45 @@ public enum NetworkDiagnostics {
         return parsePortOccupant(fromLsofOutput: output)
     }
 
+    /// Reads the current macOS system HTTP/HTTPS/SOCKS proxy setting (e.g. `http://127.0.0.1:7890`).
+    public static func detectSystemHTTPProxy() -> String? {
+        guard let unmanaged = CFNetworkCopySystemProxySettings(),
+              let dict = unmanaged.takeRetainedValue() as? [AnyHashable: Any] else {
+            return nil
+        }
+        return parseSystemProxySettings(dict)
+    }
+
+    /// Pure parser for a CFNetwork system proxy dictionary.
+    public static func parseSystemProxySettings(_ dict: [AnyHashable: Any]) -> String? {
+        func intValue(_ key: String) -> Int? {
+            if let num = dict[key] as? NSNumber { return num.intValue }
+            if let str = dict[key] as? String { return Int(str) }
+            return nil
+        }
+        func strValue(_ key: String) -> String? {
+            let raw = (dict[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }
+
+        if intValue(kCFNetworkProxiesHTTPEnable as String) == 1,
+           let host = strValue(kCFNetworkProxiesHTTPProxy as String),
+           let port = intValue(kCFNetworkProxiesHTTPPort as String), port > 0 {
+            return "http://\(host):\(port)"
+        }
+        if intValue(kCFNetworkProxiesHTTPSEnable as String) == 1,
+           let host = strValue(kCFNetworkProxiesHTTPSProxy as String),
+           let port = intValue(kCFNetworkProxiesHTTPSPort as String), port > 0 {
+            return "http://\(host):\(port)"
+        }
+        if intValue(kCFNetworkProxiesSOCKSEnable as String) == 1,
+           let host = strValue(kCFNetworkProxiesSOCKSProxy as String),
+           let port = intValue(kCFNetworkProxiesSOCKSPort as String), port > 0 {
+            return "socks5://\(host):\(port)"
+        }
+        return nil
+    }
+
     // MARK: - Pure Parsers
     public static func parseListeningPID(fromLsofOutput output: String) -> Int32? {
         for line in output.components(separatedBy: .newlines) where line.hasPrefix("p") {
@@ -197,6 +237,7 @@ public enum DiagnosticsReportBuilder {
         LAN Access: \(cfg.allowLANAccess ? "Enabled (http://\(lanIP):\(cfg.port))" : "Disabled")
         PyPI Mirror: \(cfg.effectivePyPIIndexURL ?? "Official (pypi.org)")
         HF Endpoint: \(cfg.effectiveHFEndpoint ?? "Official (huggingface.co)")
+        Download Proxy: \(cfg.effectiveDownloadProxy.map { ConfigStore.redactedProxyURL($0) } ?? "(none)")
         Extra CLI Args: \(cfg.extraLaunchArgs.isEmpty ? "(none)" : cfg.extraLaunchArgs)
 
         --- Recent Logs (Last 80 Lines) ---

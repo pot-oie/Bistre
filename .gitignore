@@ -5,3 +5,4 @@
 *.xcworkspace/
 DerivedData/
 dist/
+docs/ROADMAP.md

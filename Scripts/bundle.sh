@@ -24,8 +24,23 @@ cp "$BIN_PATH" "$APP_DEST/Contents/MacOS/Bistre"
 cp "$PROJECT_DIR/Resources/Info.plist" "$APP_DEST/Contents/Info.plist"
 cp "$PROJECT_DIR/Resources/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
 
+SPARKLE_FW="$(find "$PROJECT_DIR/.build/artifacts" -maxdepth 6 -name "Sparkle.framework" -type d 2>/dev/null | head -n 1 || true)"
+if [ -n "$SPARKLE_FW" ]; then
+    echo "==> Embedding Sparkle.framework..."
+    mkdir -p "$APP_DEST/Contents/Frameworks"
+    ditto "$SPARKLE_FW" "$APP_DEST/Contents/Frameworks/Sparkle.framework"
+fi
+
 echo "==> Signing with identity: $SIGN_IDENTITY ..."
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DEST"
+if [ -d "$APP_DEST/Contents/Frameworks/Sparkle.framework" ]; then
+    FW_B="$APP_DEST/Contents/Frameworks/Sparkle.framework/Versions/B"
+    [ -d "$FW_B/XPCServices/Installer.xpc" ] && codesign --force --sign "$SIGN_IDENTITY" "$FW_B/XPCServices/Installer.xpc"
+    [ -d "$FW_B/XPCServices/Downloader.xpc" ] && codesign --force --sign "$SIGN_IDENTITY" "$FW_B/XPCServices/Downloader.xpc"
+    [ -f "$FW_B/Autoupdate" ] && codesign --force --sign "$SIGN_IDENTITY" "$FW_B/Autoupdate"
+    [ -d "$FW_B/Updater.app" ] && codesign --force --sign "$SIGN_IDENTITY" "$FW_B/Updater.app"
+    codesign --force --sign "$SIGN_IDENTITY" "$APP_DEST/Contents/Frameworks/Sparkle.framework"
+fi
+codesign --force --sign "$SIGN_IDENTITY" "$APP_DEST"
 codesign --verify --deep --strict "$APP_DEST"
 
 touch "$APP_DEST"

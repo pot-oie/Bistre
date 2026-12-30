@@ -26,6 +26,11 @@ Bistre is a native macOS companion shell for local InvokeAI workloads that satur
   - `README.md` (default Chinese) & `README.en.md` (English)
   - `docs/ARCHITECTURE.md` & `docs/ARCHITECTURE.zh-CN.md`
 
+## Roadmap Discipline (`docs/ROADMAP.md`)
+
+- Keep `docs/ROADMAP.md` as a concise, rolling **"Next Up" queue** (typically 3–6 items planned for the next 1–2 release batches), each briefly stating current state and intended direction.
+- Avoid turning `docs/ROADMAP.md` into an unbounded wishlist or changelog archive: once an item is verified and released, **remove it from `docs/ROADMAP.md`** (git history and GitHub Releases serve as the historical archive).
+
 ## Testing Discipline (Lean & Context-Friendly)
 
 1. **Test pure logic only — no UI tests, no Mock hell**:

@@ -3,9 +3,16 @@
 [简体中文](README.md) | [English](README.en.md)
 
 > **An unofficial, lightweight native macOS desktop client for [InvokeAI](https://github.com/invoke-ai/InvokeAI).**
-> Built with pure SwiftPM + AppKit + `WKWebView` (~440 KB native binary, zero Electron/Node overhead).
+> Built with pure SwiftPM + AppKit + `WKWebView` (~1.2 MB native binary, zero Electron/Node overhead).
 
 *Disclaimer: Bistre is an independent, community-made macOS wrapper built to solve personal workflow needs and shared openly. It is not affiliated with, endorsed by, or officially supported by InvokeAI. Please report desktop client issues in this repository rather than official InvokeAI channels.*
+
+<p align="center">
+  <img src="docs/assets/preview-startup.png" alt="Bistre Onboarding and 4-Stage Startup Screen" width="920" />
+</p>
+<p align="center">
+  <img src="docs/assets/preview-panels.png" alt="Bistre Native About Panel, Update Panel, and In-App Toast" width="920" />
+</p>
 
 ---
 
@@ -21,11 +28,12 @@
   - **External Process Boundary**: If attached to an externally started InvokeAI server, prompts whether to keep it running or stop it on quit.
 - **Diagnostics, Resource Telemetry & Terminal Workflow**:
   - **Menu Bar & 6-State Signal Dot**: Minimalist 18×18pt calligraphic Ensō ring icon (whose 45° gap naturally cradles the signal dot) with 6 states (stopped, starting/stopping, idle, generating, completed unread, error), native **segmented memory bar view** (tracking managed & external backend process-tree CPU + Metal/MPS unified memory via `ri_phys_footprint`, session peak, total system usage, and Apple Silicon memory pressure), one-click **Copy Latest Image**, and copyable **LAN Access URL** (when `0.0.0.0` sharing is enabled for iPad/mobile), with lower-frequency folder, update, and About version entries neatly tucked under a **Tools & Updates** submenu.
-  - **Built-in InvokeAI Installer, Updater & Mirror Acceleration**:
+  - **Built-in InvokeAI Installer, Updater, Mirrors & Download Proxy**:
     - **One-Click Fresh Install**: If no local InvokeAI is detected on first launch, the onboarding page lets you optionally pick PyPI/HF mirrors and install a standard Python 3.12 `.venv` InvokeAI environment from scratch (prefers `uv`, falls back to `pip`)—or connect an existing folder with zero vendor lock-in.
+    - **Silent Auto-Update, In-App Toast & Sparkle 2 Self-Updater**: Performs delayed, 24-hour throttled silent checks for both Bistre and InvokeAI (with `Timer.tolerance`, opt-out toggle in Settings, and per-version "Skip This Version"). Newly found versions appear as a dismissible corner toast and menu bar entry, opening a centered native whitespace update panel. Bistre itself integrates **Sparkle 2** for EdDSA-verified in-app download, install, and relaunch (gracefully falling back to GitHub Releases if unconfigured).
     - **Rate-Limit-Free Version Check**: Queries the configured PyPI mirror (PEP 503 Simple API) or official PyPI JSON API (with GitHub web redirect fallback)—completely avoiding GitHub REST API's 60/h anonymous IP limit on shared proxies.
     - **Safe One-Click Upgrade**: Automatically checks active queue jobs, stops the backend, backs up `databases/invokeai.db`, runs `uv` (or `pip`) upgrade with live log streaming in the Console, and restarts InvokeAI on completion.
-    - **PyPI & Hugging Face Mirrors**: Configure presets (Official, Tsinghua TUNA, Aliyun, USTC, HF-Mirror, or custom URLs) on the onboarding page or in Preferences (`⌘,`); automatically injected (`PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `HF_ENDPOINT`) into `invokeai-web` (accelerating Model Manager downloads), the installer/updater, and interactive terminals.
+    - **PyPI / Hugging Face Mirrors & Download Proxy (Complementary)**: Configure mirror presets (Official, Tsinghua TUNA, Aliyun, USTC, HF-Mirror, or custom URLs) to inject `PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, and `HF_ENDPOINT` (HF Mirror accelerates Hugging Face downloads directly without using proxy traffic). Settings also provides an optional **Download Proxy** (with one-click macOS system proxy detection), injected non-invasively via `INVOKEAI_DOWNLOAD_PROXY` for Civitai/direct URLs without modifying `invokeai.yaml`.
   - **Floating Live Log Console (`⌘L`)**: Non-activating `NSPanel` with persisted frame/position, bounded in-memory ring buffer (5,000 lines), async 10 MB log rotation in `~/Library/Logs/Bistre/` (keeping your InvokeAI folder clean), level-based syntax highlighting, keyword filtering, live RSS badge, and one-click **Copy Diagnostics Report**.
   - **Interactive Terminal (`⌘T`)**: Launches **Ghostty** by default (also supports Terminal.app, iTerm2, and Warp) inside your InvokeAI root with `.venv` and configured mirror env vars automatically activated.
 - **System Polish**:
@@ -43,7 +51,15 @@
 
 ---
 
-## Build & Install
+## Download & Install
+
+### Option 1: Prebuilt Release (Recommended)
+
+Download `Bistre-macOS-arm64.zip` from [GitHub Releases](https://github.com/pot-oie/Bistre/releases/latest), unzip, and move `Bistre.app` to `/Applications`.
+
+> **First-launch note**: Because this community build is not notarized with Apple, if macOS Gatekeeper blocks the first launch, right-click `Bistre.app` → **Open**, or run `xattr -cr /Applications/Bistre.app` once in Terminal. Future updates can be installed in-app via Sparkle.
+
+### Option 2: Build from Source
 
 ```bash
 ./Scripts/bundle.sh
@@ -91,11 +107,11 @@ Bistre/
 ├── Scripts/
 │   └── bundle.sh                  # Release build, bundle & codesign script
 ├── Sources/
-│   ├── BistreCore/                # UI-free core library: process group manager, updaters, SemVer, health probe, power/metrics/network diagnostics, log buffer, L10n, config
+│   ├── BistreCore/                # UI-free core library: process group manager, updaters & policy, SemVer, health probe, power/metrics/network diagnostics, log buffer, L10n, config
 │   └── Bistre/
-│       ├── App/                   # Entry point, AppDelegate, AppCoordinator, install/update flow, wake & global hotkey monitor
+│       ├── App/                   # Entry point, AppDelegate, AppCoordinator, install/update flow, auto-update scheduler, Sparkle 2 bridge, wake & global hotkey monitor
 │       ├── Web/                   # WKWebView window, overlay splash, JS bridge, loading/onboarding/diagnostic templates
-│       └── UI/                    # Menu bar, main/Dock menu builder, non-activating console & preferences panels, terminal launcher, image pasteboard
+│       └── UI/                    # Menu bar, main/Dock menu builder, non-activating console/preferences/update/about panels, in-app update toast, terminal launcher, image pasteboard
 └── Tests/
     └── BistreCoreTests/           # Lean table-driven unit tests for BistreCore (< 1s, zero network / zero UI mocks)
 ```

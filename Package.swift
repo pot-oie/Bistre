@@ -10,6 +10,9 @@ let package = Package(
         .library(name: "BistreCore", targets: ["BistreCore"]),
         .executable(name: "Bistre", targets: ["Bistre"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.4")
+    ],
     targets: [
         .target(
             name: "BistreCore",
@@ -21,12 +24,16 @@ let package = Package(
         ),
         .executableTarget(
             name: "Bistre",
-            dependencies: ["BistreCore"],
+            dependencies: [
+                "BistreCore",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             path: "Sources/Bistre",
             linkerSettings: [
                 .linkedFramework("Cocoa"),
                 .linkedFramework("WebKit"),
-                .linkedFramework("Carbon")
+                .linkedFramework("Carbon"),
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
             ]
         ),
         .testTarget(

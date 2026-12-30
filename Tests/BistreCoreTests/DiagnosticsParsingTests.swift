@@ -48,4 +48,17 @@ final class DiagnosticsParsingTests: XCTestCase {
         XCTAssertEqual(ResourceMetrics.formatBytes(2_147_483_648), "2.0 GB")
         XCTAssertEqual(ResourceMetrics.formatGBCompact(16 * 1_073_741_824), "16 GB")
     }
+
+    func testSystemProxyParserTable() {
+        let cases: [(dict: [AnyHashable: Any], expected: String?)] = [
+            ([:], nil),
+            (["HTTPEnable": 0, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890], nil),
+            (["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890], "http://127.0.0.1:7890"),
+            (["HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7891], "http://127.0.0.1:7891"),
+            (["SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 1080], "socks5://127.0.0.1:1080")
+        ]
+        for c in cases {
+            XCTAssertEqual(NetworkDiagnostics.parseSystemProxySettings(c.dict), c.expected)
+        }
+    }
 }

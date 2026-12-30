@@ -77,22 +77,23 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `Bistre/App/` | `AppDelegate.swift` | 承接 macOS 系统生命周期回调并转发给 `AppCoordinator` | 禁止包含任何业务逻辑或 UI 构建 |
 | `Bistre/App/` | `AppCoordinator.swift` | 维护唯一 `ServiceState`、串联模块回调、处理启动/休眠/退出与资源同步流程 | 禁止直接操作底层 `Process`、`URLSession`、`WKWebView` 或堆砌菜单/安装弹窗 |
-| `Bistre/App/` | `InvokeInstallFlow.swift` | 编排首次选目录、从零安装/断点续装、InvokeAI 升级与 Bistre 更新结果弹窗 | 禁止直接管理进程组或轮询健康状态 |
+| `Bistre/App/` | `InvokeInstallFlow.swift` | 编排首次选目录、从零安装/断点续装、InvokeAI 升级与 Bistre 更新结果弹窗（含「忽略此版本」） | 禁止直接管理进程组或轮询健康状态 |
+| `Bistre/App/` | `UpdateScheduler.swift` / `SparkleUpdaterBridge.swift` | 延迟启动静默检查与 24h 低频定时检查（带 `Timer.tolerance`），驱动菜单栏提示与应用内 Toast；封装 Sparkle 2 应用内自更新（按需激活、未配置 `SUPublicEDKey` 时自动降级） | 禁止直接弹模态 `NSAlert` 或持有窗口控制器 |
 | `Bistre/App/` | `SystemEventMonitor.swift` | `NSWorkspace.didWakeNotification` 与 Carbon 全局热键（`⌃⌥I`）注册/注销 | 禁止直接操作窗口显隐 |
-| `BistreCore/` | `ConfigStore.swift` | 所有持久化键定义、默认值、PyPI/HF 镜像预设与环境变量构造、衍生路径与 URL 计算（支持注入 `UserDefaults`） | 禁止依赖 AppKit/UI 层 |
+| `BistreCore/` | `ConfigStore.swift` | 所有持久化键定义、默认值、PyPI/HF 镜像与 `INVOKEAI_DOWNLOAD_PROXY` 代理环境变量构造、自动更新与忽略版本持久化、衍生路径与 URL 计算（支持注入 `UserDefaults`） | 禁止依赖 AppKit/UI 层 |
 | `BistreCore/` | `BackendProcessManager.swift` | 锁保护的进程组拉起、镜像与运行环境变量注入、`Pipe` 采集、同步优雅停止 (`SIGTERM` → `SIGKILL`)、启动进度分类 | 禁止持有窗口或弹 `NSAlert` |
 | `BistreCore/` | `InvokeUpdater.swift` | 从零安装 InvokeAI（`uv`/`pip`）、免限流版本检测（镜像 Simple API / PyPI JSON / GitHub 网页重定向）、升级前 `invokeai.db` 备份、锁保护状态与纯解析函数 | 禁止直接弹窗或操作 UI 窗口 |
-| `BistreCore/` | `AppUpdateChecker.swift` | Bistre 自身免限流更新检测（优先 GitHub `/releases/latest` 重定向，API 兜底），返回结构化结果 | 禁止 `import Cocoa` 或弹 `NSAlert` |
+| `BistreCore/` | `AppUpdateChecker.swift` / `UpdatePolicy.swift` | Bistre 自身免限流更新检测（优先 GitHub `/releases/latest` 重定向，API 兜底）及纯函数自动检查节流与忽略版本过滤策略 | 禁止 `import Cocoa` 或弹 `NSAlert` |
 | `BistreCore/` | `SemVer.swift` | 统一的语义化版本号比较工具（供 `InvokeUpdater` 与 `AppUpdateChecker` 共用） | 禁止重复实现版本比较逻辑 |
 | `BistreCore/` | `HealthMonitor.swift` | 所有本地 HTTP/TCP 探测（健康检查、端口占用检测、队列状态查询）与响应 JSON 纯解析 | 禁止直接操作进程启停 |
 | `BistreCore/` | `LogRingBuffer.swift` | 线程安全环形缓存（上限 5,000 行）、异步落盘至 `~/Library/Logs/Bistre/invokeai.log` 与运行期 10 MB 轮转、订阅者分发 | 禁止在主线程执行磁盘写入 |
 | `BistreCore/` | `PowerAndMetrics.swift` | `IOPMAssertion` 防休眠、进程树 `ri_phys_footprint`（含 CPU + Metal/MPS）与峰值追踪、Mach `host_statistics64` 系统内存与压力 | 禁止直接操作 UI 控件 |
-| `BistreCore/` | `NetworkAndDiagnostics.swift` | 纯文件系统最新出图发现、局域网 IP、`lsof` 端口占用溯源及纯解析、诊断报告构建 | 禁止依赖 `NSPasteboard` 或 UI 控件 |
+| `BistreCore/` | `NetworkAndDiagnostics.swift` | 纯文件系统最新出图发现、局域网 IP、macOS 系统 HTTP/SOCKS 代理读取与纯解析、`lsof` 端口占用溯源及纯解析、诊断报告构建 | 禁止依赖 `NSPasteboard` 或 UI 控件 |
 | `BistreCore/` | `L10n.swift` | 中英文双语解析与热切换 | 禁止依赖 UI 控制器 |
 | `Bistre/Web/` | `MainWebWindowController.swift` | `InvokeWebView` 右键菜单精简、双层启动遮罩与 SPA 渲染就绪探测、主窗口隐藏常驻、窗口尺寸与全屏状态记忆、缩放记忆与浮层百分比 HUD、去重主题应用 | 禁止管理后端进程 |
 | `Bistre/Web/` | `WebViewBridge.swift` | `WKUIDelegate`、`WKNavigationDelegate`、`WKDownloadDelegate`、`WKScriptMessageHandler`、注入脚本与上传/导出目录独立记忆 | 禁止依赖 InvokeAI 私有 React/CSS 类名 |
 | `Bistre/Web/` | `LoadingPageHTML.swift` / `OnboardingPageHTML.swift` | 无外部依赖的内联 HTML 模板（启动页、安装进度页、错误/端口冲突页、首次引导页） | 禁止硬编码与用户主题冲突的固定背景色 |
-| `Bistre/UI/` | `NonactivatingPanel.swift` | 通用 `.nonactivatingPanel` 浮窗基类，确保辅助窗口不抢占/唤起后台主窗口 | 禁止包含业务逻辑 |
+| `Bistre/UI/` | `NonactivatingPanel.swift` / `UpdateToastView.swift` / `UpdateWindowController.swift` | 通用 `.nonactivatingPanel` 浮窗基类、主窗口右下角毛玻璃应用内更新 Toast，以及居中 Sparkle 留白风格更新浮窗（统一单/双组件更新） | 禁止包含业务逻辑 |
 | `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` / `AboutWindowController.swift` | 主菜单栏与 Dock 菜单构建、AppKit 图片剪贴板写入、按需懒创建的原生留白风格「关于 Bistre」版本浮窗（遵循 [DESIGN.md](DESIGN.md)） | 禁止包含服务状态机逻辑 |
 | `Bistre/UI/` | `StatusBarController.swift` | 6 态矢量状态图标绘制、原生分段内存进度条视图（`menuWillOpen` 按需采样）、精简高频一级菜单与「工具与更新」二级菜单 | 禁止在菜单项中混入冗余图标或 emoji |
 | `Bistre/UI/` | `ConsoleWindowController.swift` | 订阅 `LogRingBuffer`、浮窗位置/尺寸记忆、按日志级别着色、关键字实时过滤、实时内存摘要与一键复制诊断报告 | 禁止保存全量无界日志副本 |
@@ -160,8 +161,8 @@ stateDiagram-v2
 - 严禁通过 JS 全局屏蔽 `contextmenu` 事件（会破坏 InvokeAI 画布自身的自定义右键菜单）。
 - 必须通过 `InvokeWebView.willOpenMenu(_:with:)` 在 AppKit 层按 `WKMenuItemIdentifier` 精准剔除浏览器项（Reload、GoBack、GoForward 等），保留文本编辑与调试模式下的“检查元素”。
 
-### 5.6 镜像源注入与免限流 InvokeAI 升级
-- `ConfigStore.mirrorEnvironmentVariables()` 作为单一真源统一生成 `PIP_INDEX_URL`、`UV_INDEX_URL`、`UV_DEFAULT_INDEX` 与 `HF_ENDPOINT`，由 `BackendProcessManager`、`InvokeUpdater` 与 `TerminalLauncher` 共享复用。
+### 5.6 镜像源、模型下载代理注入与免限流升级
+- `ConfigStore.mirrorEnvironmentVariables()` 作为单一真源统一生成 `PIP_INDEX_URL`、`UV_INDEX_URL`、`UV_DEFAULT_INDEX`、`HF_ENDPOINT` 与可选的 `INVOKEAI_DOWNLOAD_PROXY`，由 `BackendProcessManager`、`InvokeUpdater` 与 `TerminalLauncher` 共享复用。HF 镜像与下载代理互补分工（前者直连加速 Hugging Face 且不耗代理流量，后者无侵入注入覆盖 Civitai / 直链等来源，绝不改写用户 `invokeai.yaml`）。
 - `InvokeUpdater` 严禁依赖 `api.github.com`（规避共享代理出口 IP 60 次/小时的匿名限流）：若用户配置了 PyPI 镜像则直查镜像 PEP 503 Simple API，否则查 `pypi.org/pypi/invokeai/json`，并以 `github.com/.../releases/latest` 的 `HEAD` 重定向作为兜底。
 - 执行 `uv pip install --upgrade invokeai`（无 `uv` 时回退 `python -m pip`）前，自动将 `databases/invokeai.db` 备份为带旧版本号与时间戳的 `.bak` 文件。
 

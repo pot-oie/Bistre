@@ -8,6 +8,8 @@ final class InvokeInstallFlow {
     private let processManager: BackendProcessManager
     private let invokeUpdater: InvokeUpdater
     private let mainWindowController: MainWebWindowController
+    private let sparkleUpdater = SparkleUpdaterBridge()
+    private var updateWindowController: UpdateWindowController?
 
     private var lastInstallTargetRoot: String?
     private var isCheckingBistreUpdate = false
@@ -16,6 +18,7 @@ final class InvokeInstallFlow {
     var onShowConsole: (() -> Void)?
     var onShowPreferences: (() -> Void)?
     var onUpdateState: ((ServiceState) -> Void)?
+    var onClearPendingUpdate: ((UpdateTarget) -> Void)?
 
     init(
         logBuffer: LogRingBuffer,
@@ -166,29 +169,17 @@ final class InvokeInstallFlow {
             guard let self = self else { return }
 
             if let latest = result.latestVersion {
+                ConfigStore.shared.lastInvokeUpdateCheckAt = Date().timeIntervalSince1970
                 if result.hasUpdate {
-                    let currentText = result.localVersion.map { "v\($0)" } ?? L10n.t("未知版本", "unknown")
-                    let alert = NSAlert()
-                    alert.messageText = L10n.t("发现新版 InvokeAI v\(latest)", "InvokeAI v\(latest) Available")
-                    alert.informativeText = L10n.t(
-                        "当前版本：\(currentText)\n最新版本：v\(latest)\n查询来源：\(result.sourceLabel)\n\n点击「立即更新」后，Bistre 将自动停止后台服务、备份 invokeai.db 数据库、在实时日志控制台执行升级，完成后自动重启服务。",
-                        "Current: \(currentText)\nLatest: v\(latest)\nSource: \(result.sourceLabel)\n\nBistre will stop the backend, back up invokeai.db, run the upgrade in Live Logs, and restart automatically."
+                    self.presentInvokeUpdateAlert(
+                        currentVersion: result.localVersion,
+                        latestVersion: latest,
+                        sourceLabel: result.sourceLabel,
+                        releaseNotesURL: result.releaseNotesURL,
+                        queueState: queueState
                     )
-                    alert.addButton(withTitle: L10n.t("立即更新", "Update Now"))
-                    alert.addButton(withTitle: L10n.t("查看更新日志", "Release Notes"))
-                    alert.addButton(withTitle: L10n.t("稍后再说", "Later"))
-
-                    let resp = alert.runModal()
-                    if resp == .alertFirstButtonReturn {
-                        self.confirmAndStartInvokeUpgrade(
-                            currentVersion: result.localVersion,
-                            targetVersion: latest,
-                            queueState: queueState
-                        )
-                    } else if resp == .alertSecondButtonReturn {
-                        NSWorkspace.shared.open(result.releaseNotesURL)
-                    }
                 } else {
+                    self.onClearPendingUpdate?(.invokeAI)
                     let currentText = result.localVersion.map { "v\($0)" } ?? "v\(latest)"
                     let alert = NSAlert()
                     alert.messageText = L10n.t("InvokeAI 已是最新版本", "InvokeAI Is Up to Date")
@@ -216,6 +207,55 @@ final class InvokeInstallFlow {
                 }
             }
         }
+    }
+
+    private func ensureUpdateWindowController() -> UpdateWindowController {
+        if let existing = updateWindowController { return existing }
+        let wc = UpdateWindowController()
+        updateWindowController = wc
+        return wc
+    }
+
+    func presentInvokeUpdateAlert(
+        currentVersion: String?,
+        latestVersion: String,
+        sourceLabel: String?,
+        releaseNotesURL: URL,
+        queueState: QueueActivityState
+    ) {
+        let currentText = currentVersion.map { "v\($0)" } ?? L10n.t("未知", "unknown")
+        let subtitle = sourceLabel.map { L10n.t("查询来源：\($0)", "Source: \($0)") }
+            ?? L10n.t("升级前会自动备份 invokeai.db 数据库", "invokeai.db will be backed up automatically")
+
+        let row = UpdateWindowController.UpdateRowItem(
+            target: .invokeAI,
+            name: "InvokeAI",
+            versionTransition: "\(currentText) → v\(latestVersion)",
+            detail: L10n.t("自动停服、备份数据库并在应用内升级重启", "Auto-backup invokeai.db & upgrade in-app"),
+            primaryTitle: L10n.t("立即更新", "Update"),
+            showReleaseNotes: true,
+            onPrimary: { [weak self] in
+                self?.onClearPendingUpdate?(.invokeAI)
+                self?.confirmAndStartInvokeUpgrade(
+                    currentVersion: currentVersion,
+                    targetVersion: latestVersion,
+                    queueState: queueState
+                )
+            },
+            onReleaseNotes: {
+                NSWorkspace.shared.open(releaseNotesURL)
+            },
+            onSkip: { [weak self] in
+                ConfigStore.shared.ignoredInvokeVersion = latestVersion
+                self?.onClearPendingUpdate?(.invokeAI)
+            }
+        )
+
+        ensureUpdateWindowController().present(
+            title: L10n.t("发现新版 InvokeAI", "InvokeAI Update Available"),
+            subtitle: subtitle,
+            items: [row]
+        )
     }
 
     private func confirmAndStartInvokeUpgrade(
@@ -309,19 +349,16 @@ final class InvokeInstallFlow {
                 return
             }
 
+            ConfigStore.shared.lastBistreUpdateCheckAt = Date().timeIntervalSince1970
+
             if result.hasUpdate {
-                let alert = NSAlert()
-                alert.messageText = L10n.t("发现新版本 Bistre v\(latest)", "Bistre v\(latest) Available")
-                alert.informativeText = L10n.t(
-                    "当前版本为 v\(result.currentVersion)，最新版本 v\(latest) 已发布。",
-                    "You are currently running v\(result.currentVersion). Version v\(latest) is now available."
+                self?.presentBistreUpdateAlert(
+                    currentVersion: result.currentVersion,
+                    latestVersion: latest,
+                    releaseURL: result.releaseURL
                 )
-                alert.addButton(withTitle: L10n.t("前往下载", "Download Release"))
-                alert.addButton(withTitle: L10n.t("稍后再说", "Later"))
-                if alert.runModal() == .alertFirstButtonReturn {
-                    NSWorkspace.shared.open(result.releaseURL)
-                }
             } else {
+                self?.onClearPendingUpdate?(.bistre)
                 let alert = NSAlert()
                 alert.messageText = L10n.t("已是最新版本", "You're Up to Date")
                 alert.informativeText = L10n.t(
@@ -332,6 +369,100 @@ final class InvokeInstallFlow {
                 alert.runModal()
             }
         }
+    }
+
+    func presentCombinedUpdateAlert(
+        bistre: AvailableUpdate,
+        invoke: AvailableUpdate,
+        queueState: QueueActivityState
+    ) {
+        let bistreCur = bistre.currentVersion.map { "v\($0)" } ?? "v\(AboutWindowController.appVersionString)"
+        let invokeCur = invoke.currentVersion.map { "v\($0)" } ?? L10n.t("未知", "unknown")
+
+        let invokeRow = UpdateWindowController.UpdateRowItem(
+            target: .invokeAI,
+            name: "InvokeAI",
+            versionTransition: "\(invokeCur) → v\(invoke.latestVersion)",
+            detail: L10n.t("自动备份 invokeai.db 并在应用内升级", "Auto-backup invokeai.db & upgrade in-app"),
+            primaryTitle: L10n.t("立即更新", "Update"),
+            showReleaseNotes: true,
+            onPrimary: { [weak self] in
+                self?.onClearPendingUpdate?(.invokeAI)
+                self?.confirmAndStartInvokeUpgrade(
+                    currentVersion: invoke.currentVersion,
+                    targetVersion: invoke.latestVersion,
+                    queueState: queueState
+                )
+            },
+            onReleaseNotes: {
+                NSWorkspace.shared.open(invoke.releaseURL)
+            },
+            onSkip: { [weak self] in
+                ConfigStore.shared.ignoredInvokeVersion = invoke.latestVersion
+                self?.onClearPendingUpdate?(.invokeAI)
+            }
+        )
+
+        let bistreRow = makeBistreRowItem(
+            currentVersion: bistreCur,
+            latestVersion: bistre.latestVersion,
+            releaseURL: bistre.releaseURL
+        )
+
+        ensureUpdateWindowController().present(
+            title: L10n.t("发现 2 项可用更新", "2 Updates Available"),
+            subtitle: L10n.t("可任选一项优先处理，另一项会保留在菜单栏入口", "Handle either update now; the other stays in the menu bar"),
+            items: [invokeRow, bistreRow]
+        )
+    }
+
+    func presentBistreUpdateAlert(currentVersion: String, latestVersion: String, releaseURL: URL) {
+        let cur = currentVersion.hasPrefix("v") ? currentVersion : "v\(currentVersion)"
+        let row = makeBistreRowItem(
+            currentVersion: cur,
+            latestVersion: latestVersion,
+            releaseURL: releaseURL
+        )
+        ensureUpdateWindowController().present(
+            title: L10n.t("发现新版 Bistre", "Bistre Update Available"),
+            subtitle: sparkleUpdater.isAvailable
+                ? L10n.t("支持 Sparkle 应用内安全校验与一键升级", "In-app EdDSA-verified update via Sparkle")
+                : L10n.t("最新版本已在 GitHub Releases 发布", "A new release is available on GitHub Releases"),
+            items: [row]
+        )
+    }
+
+    private func makeBistreRowItem(
+        currentVersion: String,
+        latestVersion: String,
+        releaseURL: URL
+    ) -> UpdateWindowController.UpdateRowItem {
+        let useSparkle = sparkleUpdater.isAvailable
+        return UpdateWindowController.UpdateRowItem(
+            target: .bistre,
+            name: "Bistre",
+            versionTransition: "\(currentVersion) → v\(latestVersion)",
+            detail: useSparkle
+                ? L10n.t("应用内自动下载、校验签名并重启", "Download, verify & relaunch via Sparkle")
+                : L10n.t("前往 GitHub Releases 页面下载新版", "Download latest release from GitHub"),
+            primaryTitle: useSparkle ? L10n.t("自动更新", "Install") : L10n.t("前往下载", "Download"),
+            showReleaseNotes: true,
+            onPrimary: { [weak self] in
+                self?.onClearPendingUpdate?(.bistre)
+                if useSparkle {
+                    self?.sparkleUpdater.checkForUpdates()
+                } else {
+                    NSWorkspace.shared.open(releaseURL)
+                }
+            },
+            onReleaseNotes: {
+                NSWorkspace.shared.open(releaseURL)
+            },
+            onSkip: { [weak self] in
+                ConfigStore.shared.ignoredBistreVersion = latestVersion
+                self?.onClearPendingUpdate?(.bistre)
+            }
+        )
     }
 
     private func presentPanel(_ panel: NSOpenPanel, completion: @escaping (NSApplication.ModalResponse) -> Void) {

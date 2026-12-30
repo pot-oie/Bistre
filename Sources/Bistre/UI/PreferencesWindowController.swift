@@ -16,6 +16,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     private let globalHotkeyCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let preventSleepCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let smartQuitCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let autoCheckUpdatesCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let launchAtLoginCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     // Backend & Network tab
@@ -34,6 +35,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     private let hfPopup = NSPopUpButton()
     private let customHFRow = NSStackView()
     private let customHFField = NSTextField()
+    private let proxyLabel = NSTextField(labelWithString: "")
+    private let downloadProxyField = NSTextField()
+    private let detectProxyBtn = NSButton(title: "", target: nil, action: nil)
+    private let networkHintLabel = NSTextField(wrappingLabelWithString: "")
     private let restartNoteLabel = NSTextField(labelWithString: "")
 
     // Advanced tab
@@ -83,7 +88,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             lbl.alignment = .right
             lbl.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
         }
-        [langLabel, termLabel, rootLabel, portLabel, pypiLabel, hfLabel, argsLabel, logDirLabel].forEach(styleLabel)
+        [langLabel, termLabel, rootLabel, portLabel, pypiLabel, hfLabel, proxyLabel, argsLabel, logDirLabel].forEach(styleLabel)
 
         func makeSeparator() -> NSBox {
             let sep = NSBox()
@@ -121,6 +126,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             globalHotkeyCheck,
             preventSleepCheck,
             smartQuitCheck,
+            autoCheckUpdatesCheck,
             launchAtLoginCheck
         ])
         generalChecks.orientation = .vertical
@@ -195,6 +201,24 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         customHFRow.addArrangedSubview(customHFSpacer)
         customHFRow.addArrangedSubview(customHFField)
 
+        downloadProxyField.widthAnchor.constraint(equalToConstant: 242).isActive = true
+        detectProxyBtn.target = self
+        detectProxyBtn.action = #selector(handleDetectSystemProxy)
+        let proxyRow = NSStackView(views: [proxyLabel, downloadProxyField, detectProxyBtn])
+        proxyRow.orientation = .horizontal
+        proxyRow.spacing = 8
+
+        let hintSpacer = NSView()
+        hintSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        networkHintLabel.font = NSFont.systemFont(ofSize: 11)
+        networkHintLabel.textColor = .tertiaryLabelColor
+        networkHintLabel.preferredMaxLayoutWidth = 356
+        networkHintLabel.widthAnchor.constraint(equalToConstant: 356).isActive = true
+        let hintRow = NSStackView(views: [hintSpacer, networkHintLabel])
+        hintRow.orientation = .horizontal
+        hintRow.alignment = .top
+        hintRow.spacing = 8
+
         let noteSpacer = NSView()
         noteSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
         restartNoteLabel.font = NSFont.systemFont(ofSize: 11)
@@ -212,6 +236,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         engineTabView.addArrangedSubview(customPyPIRow)
         engineTabView.addArrangedSubview(hfRow)
         engineTabView.addArrangedSubview(customHFRow)
+        engineTabView.addArrangedSubview(proxyRow)
+        engineTabView.addArrangedSubview(hintRow)
         engineTabView.addArrangedSubview(noteRow)
 
         // MARK: Tab 2 - Advanced
@@ -327,10 +353,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         let targetHeight: CGFloat
         switch selectedTabIndex {
         case 0:
-            targetHeight = 336
+            targetHeight = 362
         case 1:
             let extra: CGFloat = (showCustomPyPI ? 32 : 0) + (showCustomHF ? 32 : 0)
-            targetHeight = 354 + extra
+            targetHeight = 424 + extra
         default:
             targetHeight = 248
         }
@@ -359,6 +385,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         globalHotkeyCheck.title = L10n.t("全局呼出/隐藏快捷键 (⌃⌥I)", "Global toggle hotkey (⌃⌥I)")
         preventSleepCheck.title = L10n.t("生图期间阻止 Mac 休眠", "Prevent Mac sleep while generating")
         smartQuitCheck.title = L10n.t("任务进行中退出确认", "Confirm quit while jobs are active")
+        autoCheckUpdatesCheck.title = L10n.t("自动静默检查更新（Bistre 与 InvokeAI）", "Automatically check for updates (Bistre & InvokeAI)")
         launchAtLoginCheck.title = L10n.t("开机自动启动 Bistre", "Launch Bistre at login")
 
         // Backend & Network
@@ -370,7 +397,14 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         customPyPIField.placeholderString = "https://pypi.tuna.tsinghua.edu.cn/simple"
         hfLabel.stringValue = L10n.t("模型镜像 (HF)：", "HF Mirror:")
         customHFField.placeholderString = "https://hf-mirror.com"
-        restartNoteLabel.stringValue = L10n.t("修改目录、端口、局域网或镜像后，保存时将自动重启后端。", "Changing path, port, LAN, or mirrors restarts the backend on save.")
+        proxyLabel.stringValue = L10n.t("模型下载代理：", "Download Proxy:")
+        downloadProxyField.placeholderString = "http://127.0.0.1:7890"
+        detectProxyBtn.title = L10n.t("读取系统代理", "System Proxy")
+        networkHintLabel.stringValue = L10n.t(
+            "HF 镜像用于加速 Hugging Face 下载且不耗代理流量；下载代理可选，用于 Civitai / 直链等非镜像来源，留空则直连。",
+            "HF Mirror speeds up Hugging Face without proxy traffic. Download Proxy is optional for Civitai/direct URLs (leave empty for direct)."
+        )
+        restartNoteLabel.stringValue = L10n.t("修改目录、端口、局域网、镜像或代理后，保存时将自动重启后端。", "Changing path, port, LAN, mirrors, or proxy restarts the backend on save.")
 
         // Advanced
         argsLabel.stringValue = L10n.t("额外启动参数：", "Extra CLI Args:")
@@ -440,11 +474,13 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             hfPopup.selectItem(at: hfIdx)
         }
         customHFField.stringValue = cfg.customHFEndpoint
+        downloadProxyField.stringValue = cfg.downloadProxy
         updateMirrorFieldVisibility()
         compactTitlebarCheck.state = cfg.compactTitlebar ? .on : .off
         globalHotkeyCheck.state = cfg.globalHotkeyEnabled ? .on : .off
         smartQuitCheck.state = cfg.smartQuitProtection ? .on : .off
         preventSleepCheck.state = cfg.preventSleepWhileBusy ? .on : .off
+        autoCheckUpdatesCheck.state = cfg.autoCheckUpdates ? .on : .off
         lanAccessCheck.state = cfg.allowLANAccess ? .on : .off
         launchAtLoginCheck.state = cfg.launchAtLogin ? .on : .off
         inspectorCheck.state = cfg.webInspectorEnabled ? .on : .off
@@ -516,6 +552,22 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         updateMirrorFieldVisibility()
     }
 
+    @objc private func handleDetectSystemProxy() {
+        if let proxy = NetworkDiagnostics.detectSystemHTTPProxy() {
+            downloadProxyField.stringValue = proxy
+        } else {
+            NSSound.beep()
+            let alert = NSAlert()
+            alert.messageText = L10n.t("未检测到系统代理", "No System Proxy Detected")
+            alert.informativeText = L10n.t(
+                "当前 macOS 网络设置中未启用 HTTP/HTTPS/SOCKS 代理。如果你使用 TUN 模式或本地代理端口，可直接手动填写（例如 http://127.0.0.1:7890）。",
+                "No active HTTP/HTTPS/SOCKS proxy was found in macOS Network Settings. You can enter a local proxy URL manually (e.g. http://127.0.0.1:7890)."
+            )
+            alert.addButton(withTitle: L10n.t("好的", "OK"))
+            alert.runModal()
+        }
+    }
+
     private func updateMirrorFieldVisibility() {
         let pypiIdx = pypiPopup.indexOfSelectedItem
         let showCustomPyPI = (pypiIdx >= 0 && pypiIdx < PyPIMirrorPreset.allCases.count && PyPIMirrorPreset.allCases[pypiIdx] == .custom)
@@ -552,6 +604,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         let oldLAN = cfg.allowLANAccess
         let oldPyPI = cfg.effectivePyPIIndexURL
         let oldHF = cfg.effectiveHFEndpoint
+        let oldProxy = cfg.effectiveDownloadProxy
 
         let newRoot = rootPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !newRoot.isEmpty {
@@ -583,11 +636,13 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             cfg.hfMirrorPreset = HFMirrorPreset.allCases[hfIdx]
         }
         cfg.customHFEndpoint = customHFField.stringValue
+        cfg.downloadProxy = downloadProxyField.stringValue
 
         cfg.compactTitlebar = (compactTitlebarCheck.state == .on)
         cfg.globalHotkeyEnabled = (globalHotkeyCheck.state == .on)
         cfg.smartQuitProtection = (smartQuitCheck.state == .on)
         cfg.preventSleepWhileBusy = (preventSleepCheck.state == .on)
+        cfg.autoCheckUpdates = (autoCheckUpdatesCheck.state == .on)
         cfg.allowLANAccess = (lanAccessCheck.state == .on)
         cfg.launchAtLogin = (launchAtLoginCheck.state == .on)
         cfg.webInspectorEnabled = (inspectorCheck.state == .on)
@@ -598,6 +653,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             || (cfg.allowLANAccess != oldLAN)
             || (cfg.effectivePyPIIndexURL != oldPyPI)
             || (cfg.effectiveHFEndpoint != oldHF)
+            || (cfg.effectiveDownloadProxy != oldProxy)
         onSettingsChanged?(needsRestart)
         dismissPanel()
     }
