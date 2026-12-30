@@ -1,33 +1,61 @@
 import Cocoa
 
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
+    private let segmentedControl = NSSegmentedControl(labels: ["", "", ""], trackingMode: .selectOne, target: nil, action: nil)
+    private let generalTabView = NSStackView()
+    private let engineTabView = NSStackView()
+    private let advancedTabView = NSStackView()
+
+    // General tab
+    private let langLabel = NSTextField(labelWithString: "")
+    private let languagePopup = NSPopUpButton()
+    private let termLabel = NSTextField(labelWithString: "")
+    private let terminalPopup = NSPopUpButton()
+    private let compactTitlebarCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let globalHotkeyCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let preventSleepCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let smartQuitCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let launchAtLoginCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+
+    // Backend & Network tab
     private let rootLabel = NSTextField(labelWithString: "")
     private let rootPathField = NSTextField()
     private let browseBtn = NSButton(title: "", target: nil, action: nil)
     private let rootValidationLabel = NSTextField(labelWithString: "")
     private let portLabel = NSTextField(labelWithString: "")
     private let portField = NSTextField()
-    private let portHint = NSTextField(labelWithString: "")
+    private let lanAccessCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let pypiLabel = NSTextField(labelWithString: "")
+    private let pypiPopup = NSPopUpButton()
+    private let customPyPIRow = NSStackView()
+    private let customPyPIField = NSTextField()
+    private let hfLabel = NSTextField(labelWithString: "")
+    private let hfPopup = NSPopUpButton()
+    private let customHFRow = NSStackView()
+    private let customHFField = NSTextField()
+    private let restartNoteLabel = NSTextField(labelWithString: "")
+
+    // Advanced tab
     private let argsLabel = NSTextField(labelWithString: "")
     private let extraArgsField = NSTextField()
-    private let termLabel = NSTextField(labelWithString: "")
-    private let terminalPopup = NSPopUpButton()
-    private let langLabel = NSTextField(labelWithString: "")
-    private let languagePopup = NSPopUpButton()
-
-    private let compactTitlebarCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-    private let globalHotkeyCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-    private let smartQuitCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-    private let launchAtLoginCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let inspectorCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let logDirLabel = NSTextField(labelWithString: "")
+    private let logPathDisplay = NSTextField(labelWithString: "")
+    private let openLogDirBtn = NSButton(title: "", target: nil, action: nil)
+
+    // Footer
     private let cancelBtn = NSButton(title: "", target: nil, action: nil)
     private let saveButton = NSButton(title: "", target: nil, action: nil)
+
+    private let panelWidth: CGFloat = 532
+    private let labelWidth: CGFloat = 114
+    private var selectedTabIndex: Int = 0
 
     var onSettingsChanged: ((Bool) -> Void)? // parameter: needsBackendRestart
 
     init() {
         let panel = NonactivatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 466),
+            contentRect: NSRect(x: 0, y: 0, width: 532, height: 344),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -39,6 +67,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         setupUI()
         refreshLocalization()
         loadValues()
+        selectTab(0)
     }
 
     required init?(coder: NSCoder) {
@@ -48,137 +77,295 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     private func setupUI() {
         guard let contentView = window?.contentView else { return }
 
-        let grid = NSStackView()
-        grid.orientation = .vertical
-        grid.alignment = .leading
-        grid.spacing = 11
-        grid.translatesAutoresizingMaskIntoConstraints = false
-
-        let labelWidth: CGFloat = 128
-
         func styleLabel(_ lbl: NSTextField) {
             lbl.alignment = .right
             lbl.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
         }
-        [rootLabel, portLabel, argsLabel, termLabel, langLabel].forEach(styleLabel)
+        [langLabel, termLabel, rootLabel, portLabel, pypiLabel, hfLabel, argsLabel, logDirLabel].forEach(styleLabel)
 
-        // Root directory row
-        let rootRow = NSStackView()
-        rootRow.orientation = .horizontal
-        rootRow.spacing = 8
-        rootPathField.delegate = self
-        rootPathField.widthAnchor.constraint(equalToConstant: 290).isActive = true
-        browseBtn.target = self
-        browseBtn.action = #selector(handleBrowseRoot)
-        rootRow.addArrangedSubview(rootLabel)
-        rootRow.addArrangedSubview(rootPathField)
-        rootRow.addArrangedSubview(browseBtn)
+        func makeSeparator() -> NSBox {
+            let sep = NSBox()
+            sep.boxType = .separator
+            sep.translatesAutoresizingMaskIntoConstraints = false
+            sep.widthAnchor.constraint(equalToConstant: panelWidth - 48).isActive = true
+            return sep
+        }
 
-        // Root validation row
-        let validationRow = NSStackView()
-        validationRow.orientation = .horizontal
-        validationRow.spacing = 8
-        let validationSpacer = NSView()
-        validationSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
-        rootValidationLabel.font = NSFont.systemFont(ofSize: 11.5)
-        validationRow.addArrangedSubview(validationSpacer)
-        validationRow.addArrangedSubview(rootValidationLabel)
+        // Top segmented control
+        segmentedControl.segmentStyle = .automatic
+        segmentedControl.selectedSegment = 0
+        segmentedControl.target = self
+        segmentedControl.action = #selector(handleTabChanged)
+        segmentedControl.translatesAutoresizingMaskIntoConstraints = false
 
-        // Port row
-        let portRow = NSStackView()
-        portRow.orientation = .horizontal
-        portRow.spacing = 8
-        portField.widthAnchor.constraint(equalToConstant: 96).isActive = true
-        portHint.textColor = .secondaryLabelColor
-        portHint.font = NSFont.systemFont(ofSize: 12)
-        portRow.addArrangedSubview(portLabel)
-        portRow.addArrangedSubview(portField)
-        portRow.addArrangedSubview(portHint)
+        let topSep = makeSeparator()
 
-        // Extra launch args row
-        let argsRow = NSStackView()
-        argsRow.orientation = .horizontal
-        argsRow.spacing = 8
-        extraArgsField.widthAnchor.constraint(equalToConstant: 290).isActive = true
-        argsRow.addArrangedSubview(argsLabel)
-        argsRow.addArrangedSubview(extraArgsField)
+        // MARK: Tab 0 - General
+        generalTabView.orientation = .vertical
+        generalTabView.alignment = .leading
+        generalTabView.spacing = 11
+        generalTabView.translatesAutoresizingMaskIntoConstraints = false
 
-        // Terminal row
-        let termRow = NSStackView()
-        termRow.orientation = .horizontal
-        termRow.spacing = 8
-        termRow.addArrangedSubview(termLabel)
-        termRow.addArrangedSubview(terminalPopup)
-
-        // Language row
-        let langRow = NSStackView()
+        let langRow = NSStackView(views: [langLabel, languagePopup])
         langRow.orientation = .horizontal
         langRow.spacing = 8
-        langRow.addArrangedSubview(langLabel)
-        langRow.addArrangedSubview(languagePopup)
 
-        let sep = NSBox()
-        sep.boxType = .separator
-        sep.translatesAutoresizingMaskIntoConstraints = false
-        sep.widthAnchor.constraint(equalToConstant: 512).isActive = true
+        let termRow = NSStackView(views: [termLabel, terminalPopup])
+        termRow.orientation = .horizontal
+        termRow.spacing = 8
 
-        // Footer buttons
+        let generalChecks = NSStackView(views: [
+            compactTitlebarCheck,
+            globalHotkeyCheck,
+            preventSleepCheck,
+            smartQuitCheck,
+            launchAtLoginCheck
+        ])
+        generalChecks.orientation = .vertical
+        generalChecks.alignment = .leading
+        generalChecks.spacing = 9
+
+        let checksRow = NSStackView()
+        checksRow.orientation = .horizontal
+        checksRow.alignment = .top
+        checksRow.spacing = 8
+        let checksSpacer = NSView()
+        checksSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        checksRow.addArrangedSubview(checksSpacer)
+        checksRow.addArrangedSubview(generalChecks)
+
+        generalTabView.addArrangedSubview(langRow)
+        generalTabView.addArrangedSubview(termRow)
+        generalTabView.addArrangedSubview(makeSeparator())
+        generalTabView.addArrangedSubview(checksRow)
+
+        // MARK: Tab 1 - Backend & Network
+        engineTabView.orientation = .vertical
+        engineTabView.alignment = .leading
+        engineTabView.spacing = 10
+        engineTabView.translatesAutoresizingMaskIntoConstraints = false
+
+        rootPathField.delegate = self
+        rootPathField.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        browseBtn.target = self
+        browseBtn.action = #selector(handleBrowseRoot)
+        let rootRow = NSStackView(views: [rootLabel, rootPathField, browseBtn])
+        rootRow.orientation = .horizontal
+        rootRow.spacing = 8
+
+        let valSpacer = NSView()
+        valSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        rootValidationLabel.font = NSFont.systemFont(ofSize: 11.5)
+        let validationRow = NSStackView(views: [valSpacer, rootValidationLabel])
+        validationRow.orientation = .horizontal
+        validationRow.spacing = 8
+
+        portField.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        let portRow = NSStackView(views: [portLabel, portField, lanAccessCheck])
+        portRow.orientation = .horizontal
+        portRow.spacing = 12
+
+        pypiPopup.target = self
+        pypiPopup.action = #selector(handleMirrorSelectionChanged)
+        let pypiRow = NSStackView(views: [pypiLabel, pypiPopup])
+        pypiRow.orientation = .horizontal
+        pypiRow.spacing = 8
+
+        customPyPIRow.orientation = .horizontal
+        customPyPIRow.spacing = 8
+        let customPyPISpacer = NSView()
+        customPyPISpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        customPyPIField.widthAnchor.constraint(equalToConstant: 356).isActive = true
+        customPyPIRow.addArrangedSubview(customPyPISpacer)
+        customPyPIRow.addArrangedSubview(customPyPIField)
+
+        hfPopup.target = self
+        hfPopup.action = #selector(handleMirrorSelectionChanged)
+        let hfRow = NSStackView(views: [hfLabel, hfPopup])
+        hfRow.orientation = .horizontal
+        hfRow.spacing = 8
+
+        customHFRow.orientation = .horizontal
+        customHFRow.spacing = 8
+        let customHFSpacer = NSView()
+        customHFSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        customHFField.widthAnchor.constraint(equalToConstant: 356).isActive = true
+        customHFRow.addArrangedSubview(customHFSpacer)
+        customHFRow.addArrangedSubview(customHFField)
+
+        let noteSpacer = NSView()
+        noteSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        restartNoteLabel.font = NSFont.systemFont(ofSize: 11)
+        restartNoteLabel.textColor = .secondaryLabelColor
+        let noteRow = NSStackView(views: [noteSpacer, restartNoteLabel])
+        noteRow.orientation = .horizontal
+        noteRow.spacing = 8
+
+        engineTabView.addArrangedSubview(rootRow)
+        engineTabView.addArrangedSubview(validationRow)
+        engineTabView.setCustomSpacing(12, after: validationRow)
+        engineTabView.addArrangedSubview(portRow)
+        engineTabView.addArrangedSubview(makeSeparator())
+        engineTabView.addArrangedSubview(pypiRow)
+        engineTabView.addArrangedSubview(customPyPIRow)
+        engineTabView.addArrangedSubview(hfRow)
+        engineTabView.addArrangedSubview(customHFRow)
+        engineTabView.addArrangedSubview(noteRow)
+
+        // MARK: Tab 2 - Advanced
+        advancedTabView.orientation = .vertical
+        advancedTabView.alignment = .leading
+        advancedTabView.spacing = 12
+        advancedTabView.translatesAutoresizingMaskIntoConstraints = false
+
+        extraArgsField.widthAnchor.constraint(equalToConstant: 356).isActive = true
+        let argsRow = NSStackView(views: [argsLabel, extraArgsField])
+        argsRow.orientation = .horizontal
+        argsRow.spacing = 8
+
+        let inspSpacer = NSView()
+        inspSpacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        let inspectorRow = NSStackView(views: [inspSpacer, inspectorCheck])
+        inspectorRow.orientation = .horizontal
+        inspectorRow.spacing = 8
+
+        logPathDisplay.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        logPathDisplay.textColor = .secondaryLabelColor
+        logPathDisplay.stringValue = "~/Library/Logs/Bistre"
+        openLogDirBtn.target = self
+        openLogDirBtn.action = #selector(handleOpenLogDir)
+        let logRow = NSStackView(views: [logDirLabel, logPathDisplay, openLogDirBtn])
+        logRow.orientation = .horizontal
+        logRow.spacing = 10
+
+        advancedTabView.addArrangedSubview(argsRow)
+        advancedTabView.addArrangedSubview(inspectorRow)
+        advancedTabView.addArrangedSubview(makeSeparator())
+        advancedTabView.addArrangedSubview(logRow)
+
+        // Footer
+        let bottomSep = makeSeparator()
         let footer = NSStackView()
         footer.orientation = .horizontal
         footer.spacing = 10
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        let footerSpacer = NSView()
+        footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         cancelBtn.target = self
         cancelBtn.action = #selector(handleCancel)
         saveButton.target = self
         saveButton.action = #selector(handleSave)
         saveButton.keyEquivalent = "\r"
-        footer.addArrangedSubview(spacer)
+        footer.addArrangedSubview(footerSpacer)
         footer.addArrangedSubview(cancelBtn)
         footer.addArrangedSubview(saveButton)
-        footer.widthAnchor.constraint(equalToConstant: 512).isActive = true
 
-        grid.addArrangedSubview(rootRow)
-        grid.addArrangedSubview(validationRow)
-        grid.setCustomSpacing(12, after: validationRow)
-        grid.addArrangedSubview(portRow)
-        grid.addArrangedSubview(argsRow)
-        grid.addArrangedSubview(termRow)
-        grid.addArrangedSubview(langRow)
-        grid.addArrangedSubview(sep)
-        grid.addArrangedSubview(compactTitlebarCheck)
-        grid.addArrangedSubview(globalHotkeyCheck)
-        grid.addArrangedSubview(smartQuitCheck)
-        grid.addArrangedSubview(launchAtLoginCheck)
-        grid.addArrangedSubview(inspectorCheck)
-        grid.setCustomSpacing(16, after: inspectorCheck)
-        grid.addArrangedSubview(footer)
-
-        contentView.addSubview(grid)
+        contentView.addSubview(segmentedControl)
+        contentView.addSubview(topSep)
+        contentView.addSubview(generalTabView)
+        contentView.addSubview(engineTabView)
+        contentView.addSubview(advancedTabView)
+        contentView.addSubview(bottomSep)
+        contentView.addSubview(footer)
 
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 20),
-            grid.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
-            grid.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24)
+            segmentedControl.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+            segmentedControl.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+
+            topSep.topAnchor.constraint(equalTo: segmentedControl.bottomAnchor, constant: 12),
+            topSep.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            topSep.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
+
+            generalTabView.topAnchor.constraint(equalTo: topSep.bottomAnchor, constant: 16),
+            generalTabView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            generalTabView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
+
+            engineTabView.topAnchor.constraint(equalTo: topSep.bottomAnchor, constant: 16),
+            engineTabView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            engineTabView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
+
+            advancedTabView.topAnchor.constraint(equalTo: topSep.bottomAnchor, constant: 16),
+            advancedTabView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            advancedTabView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
+
+            bottomSep.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -12),
+            bottomSep.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            bottomSep.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
+
+            footer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
+            footer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            footer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24)
         ])
+    }
+
+    private func selectTab(_ index: Int) {
+        selectedTabIndex = index
+        segmentedControl.selectedSegment = index
+        generalTabView.isHidden = (index != 0)
+        engineTabView.isHidden = (index != 1)
+        advancedTabView.isHidden = (index != 2)
+        updatePanelHeight()
+    }
+
+    private func updatePanelHeight() {
+        let showCustomPyPI = !customPyPIRow.isHidden
+        let showCustomHF = !customHFRow.isHidden
+
+        let targetHeight: CGFloat
+        switch selectedTabIndex {
+        case 0:
+            targetHeight = 336
+        case 1:
+            let extra: CGFloat = (showCustomPyPI ? 32 : 0) + (showCustomHF ? 32 : 0)
+            targetHeight = 354 + extra
+        default:
+            targetHeight = 248
+        }
+
+        guard let win = window else { return }
+        let targetSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: panelWidth, height: targetHeight)).size
+        var frame = win.frame
+        if abs(frame.size.height - targetSize.height) > 1 {
+            let delta = targetSize.height - frame.size.height
+            frame.origin.y -= delta
+            frame.size = targetSize
+            win.setFrame(frame, display: true, animate: false)
+        }
     }
 
     func refreshLocalization() {
         window?.title = L10n.t("Bistre 偏好设置", "Bistre Settings")
-        rootLabel.stringValue = L10n.t("InvokeAI 根目录：", "InvokeAI Root:")
+        segmentedControl.setLabel(L10n.t("通用", "General"), forSegment: 0)
+        segmentedControl.setLabel(L10n.t("引擎与网络", "Backend & Network"), forSegment: 1)
+        segmentedControl.setLabel(L10n.t("高级", "Advanced"), forSegment: 2)
+
+        // General
+        langLabel.stringValue = L10n.t("界面语言：", "Language:")
+        termLabel.stringValue = L10n.t("首选终端：", "Terminal App:")
+        compactTitlebarCheck.title = L10n.t("紧凑标题栏（增大纵向画布空间）", "Compact titlebar (more canvas space)")
+        globalHotkeyCheck.title = L10n.t("全局呼出/隐藏快捷键 (⌃⌥I)", "Global toggle hotkey (⌃⌥I)")
+        preventSleepCheck.title = L10n.t("生图期间阻止 Mac 休眠", "Prevent Mac sleep while generating")
+        smartQuitCheck.title = L10n.t("任务进行中退出确认", "Confirm quit while jobs are active")
+        launchAtLoginCheck.title = L10n.t("开机自动启动 Bistre", "Launch Bistre at login")
+
+        // Backend & Network
+        rootLabel.stringValue = L10n.t("InvokeAI 目录：", "InvokeAI Root:")
         browseBtn.title = L10n.t("选择…", "Browse…")
         portLabel.stringValue = L10n.t("服务端口：", "Server Port:")
-        portHint.stringValue = L10n.t("默认 9090（修改后将自动重启服务）", "Default 9090 (restarts backend on change)")
+        lanAccessCheck.title = L10n.t("允许局域网访问 (0.0.0.0)", "Allow LAN access (0.0.0.0)")
+        pypiLabel.stringValue = L10n.t("PyPI 镜像源：", "PyPI Mirror:")
+        customPyPIField.placeholderString = "https://pypi.tuna.tsinghua.edu.cn/simple"
+        hfLabel.stringValue = L10n.t("模型镜像 (HF)：", "HF Mirror:")
+        customHFField.placeholderString = "https://hf-mirror.com"
+        restartNoteLabel.stringValue = L10n.t("修改目录、端口、局域网或镜像后，保存时将自动重启后端。", "Changing path, port, LAN, or mirrors restarts the backend on save.")
+
+        // Advanced
         argsLabel.stringValue = L10n.t("额外启动参数：", "Extra CLI Args:")
         extraArgsField.placeholderString = L10n.t("可选，例如 --web-legacy", "Optional, e.g. --web-legacy")
-        termLabel.stringValue = L10n.t("首选终端：", "Terminal App:")
-        langLabel.stringValue = L10n.t("界面语言：", "Language:")
+        inspectorCheck.title = L10n.t("启用 Web 检查器（调试前端右键检查元素）", "Enable Web Inspector (Inspect Element)")
+        logDirLabel.stringValue = L10n.t("运行日志目录：", "Logs Folder:")
+        openLogDirBtn.title = L10n.t("在访达中打开", "Reveal in Finder")
 
-        compactTitlebarCheck.title = L10n.t("使用紧凑无文字标题栏（增大纵向画布空间）", "Compact titlebar (more vertical canvas space)")
-        globalHotkeyCheck.title = L10n.t("启用全局呼出/隐藏快捷键 (⌃⌥I)", "Enable global toggle hotkey (⌃⌥I)")
-        smartQuitCheck.title = L10n.t("智能退出保护（仅在生图/队列忙碌时弹窗确认）", "Smart quit guard (confirm only when jobs are active)")
-        launchAtLoginCheck.title = L10n.t("开机自动启动 Bistre", "Launch Bistre at login")
-        inspectorCheck.title = L10n.t("启用 Web 检查器（右键“检查元素”调试前端）", "Enable Web Inspector (Inspect Element)")
         cancelBtn.title = L10n.t("取消", "Cancel")
         saveButton.title = L10n.t("保存设置", "Save")
 
@@ -200,6 +387,24 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             languagePopup.selectItem(at: selectedLang)
         }
 
+        let selectedPyPI = pypiPopup.indexOfSelectedItem
+        pypiPopup.removeAllItems()
+        for m in PyPIMirrorPreset.allCases {
+            pypiPopup.addItem(withTitle: m.displayName)
+        }
+        if selectedPyPI >= 0 && selectedPyPI < PyPIMirrorPreset.allCases.count {
+            pypiPopup.selectItem(at: selectedPyPI)
+        }
+
+        let selectedHF = hfPopup.indexOfSelectedItem
+        hfPopup.removeAllItems()
+        for m in HFMirrorPreset.allCases {
+            hfPopup.addItem(withTitle: m.displayName)
+        }
+        if selectedHF >= 0 && selectedHF < HFMirrorPreset.allCases.count {
+            hfPopup.selectItem(at: selectedHF)
+        }
+
         validateRootPath()
     }
 
@@ -214,9 +419,20 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         if let langIdx = AppLanguage.allCases.firstIndex(of: cfg.appLanguage) {
             languagePopup.selectItem(at: langIdx)
         }
+        if let pypiIdx = PyPIMirrorPreset.allCases.firstIndex(of: cfg.pypiMirrorPreset) {
+            pypiPopup.selectItem(at: pypiIdx)
+        }
+        customPyPIField.stringValue = cfg.customPyPIIndexURL
+        if let hfIdx = HFMirrorPreset.allCases.firstIndex(of: cfg.hfMirrorPreset) {
+            hfPopup.selectItem(at: hfIdx)
+        }
+        customHFField.stringValue = cfg.customHFEndpoint
+        updateMirrorFieldVisibility()
         compactTitlebarCheck.state = cfg.compactTitlebar ? .on : .off
         globalHotkeyCheck.state = cfg.globalHotkeyEnabled ? .on : .off
         smartQuitCheck.state = cfg.smartQuitProtection ? .on : .off
+        preventSleepCheck.state = cfg.preventSleepWhileBusy ? .on : .off
+        lanAccessCheck.state = cfg.allowLANAccess ? .on : .off
         launchAtLoginCheck.state = cfg.launchAtLogin ? .on : .off
         inspectorCheck.state = cfg.webInspectorEnabled ? .on : .off
         validateRootPath()
@@ -245,6 +461,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     func showAndFocus() {
         refreshLocalization()
         loadValues()
+        updatePanelHeight()
         // Only orderFrontRegardless() — never call makeKey() or NSApp.activate(),
         // so background main window stays untouched when opened from another app.
         window?.orderFrontRegardless()
@@ -257,6 +474,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
 
     private func dismissPanel() {
         window?.orderOut(nil)
+    }
+
+    @objc private func handleTabChanged() {
+        selectTab(segmentedControl.selectedSegment)
     }
 
     @objc private func handleBrowseRoot() {
@@ -278,6 +499,30 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    @objc private func handleMirrorSelectionChanged() {
+        updateMirrorFieldVisibility()
+    }
+
+    private func updateMirrorFieldVisibility() {
+        let pypiIdx = pypiPopup.indexOfSelectedItem
+        let showCustomPyPI = (pypiIdx >= 0 && pypiIdx < PyPIMirrorPreset.allCases.count && PyPIMirrorPreset.allCases[pypiIdx] == .custom)
+        customPyPIRow.isHidden = !showCustomPyPI
+
+        let hfIdx = hfPopup.indexOfSelectedItem
+        let showCustomHF = (hfIdx >= 0 && hfIdx < HFMirrorPreset.allCases.count && HFMirrorPreset.allCases[hfIdx] == .custom)
+        customHFRow.isHidden = !showCustomHF
+
+        updatePanelHeight()
+    }
+
+    @objc private func handleOpenLogDir() {
+        let dir = ConfigStore.shared.logDirPath
+        if !FileManager.default.fileExists(atPath: dir) {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
+    }
+
     @objc private func handleCancel() {
         dismissPanel()
     }
@@ -287,6 +532,9 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         let oldRoot = cfg.invokeRoot
         let oldPort = cfg.port
         let oldArgs = cfg.extraLaunchArgs
+        let oldLAN = cfg.allowLANAccess
+        let oldPyPI = cfg.effectivePyPIIndexURL
+        let oldHF = cfg.effectiveHFEndpoint
 
         let newRoot = rootPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !newRoot.isEmpty {
@@ -307,13 +555,32 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             cfg.appLanguage = AppLanguage.allCases[langIdx]
         }
 
+        let pypiIdx = pypiPopup.indexOfSelectedItem
+        if pypiIdx >= 0 && pypiIdx < PyPIMirrorPreset.allCases.count {
+            cfg.pypiMirrorPreset = PyPIMirrorPreset.allCases[pypiIdx]
+        }
+        cfg.customPyPIIndexURL = customPyPIField.stringValue
+
+        let hfIdx = hfPopup.indexOfSelectedItem
+        if hfIdx >= 0 && hfIdx < HFMirrorPreset.allCases.count {
+            cfg.hfMirrorPreset = HFMirrorPreset.allCases[hfIdx]
+        }
+        cfg.customHFEndpoint = customHFField.stringValue
+
         cfg.compactTitlebar = (compactTitlebarCheck.state == .on)
         cfg.globalHotkeyEnabled = (globalHotkeyCheck.state == .on)
         cfg.smartQuitProtection = (smartQuitCheck.state == .on)
+        cfg.preventSleepWhileBusy = (preventSleepCheck.state == .on)
+        cfg.allowLANAccess = (lanAccessCheck.state == .on)
         cfg.launchAtLogin = (launchAtLoginCheck.state == .on)
         cfg.webInspectorEnabled = (inspectorCheck.state == .on)
 
-        let needsRestart = (cfg.invokeRoot != oldRoot) || (cfg.port != oldPort) || (cfg.extraLaunchArgs != oldArgs)
+        let needsRestart = (cfg.invokeRoot != oldRoot)
+            || (cfg.port != oldPort)
+            || (cfg.extraLaunchArgs != oldArgs)
+            || (cfg.allowLANAccess != oldLAN)
+            || (cfg.effectivePyPIIndexURL != oldPyPI)
+            || (cfg.effectiveHFEndpoint != oldHF)
         onSettingsChanged?(needsRestart)
         dismissPanel()
     }

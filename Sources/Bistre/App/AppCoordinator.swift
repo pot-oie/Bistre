@@ -3,6 +3,7 @@ import Cocoa
 final class AppCoordinator: NSObject {
     let logBuffer: LogRingBuffer
     let processManager: BackendProcessManager
+    let invokeUpdater: InvokeUpdater
     let healthMonitor: HealthMonitor
     let systemEvents: SystemEventMonitor
     let mainWindowController: MainWebWindowController
@@ -15,6 +16,7 @@ final class AppCoordinator: NSObject {
             if state != oldValue {
                 if !state.isHealthy {
                     resetQueueActivity()
+                    metricsTracker.reset()
                 }
                 syncUIWithState()
             }
@@ -24,6 +26,7 @@ final class AppCoordinator: NSObject {
     private var queueState: QueueActivityState = .idle {
         didSet {
             if queueState != oldValue {
+                syncPowerAssertion()
                 syncUIWithState()
             }
         }
@@ -32,12 +35,16 @@ final class AppCoordinator: NSObject {
     private var baselineCompletedCount: Int?
     private var logSubscriptionId: UUID?
     private var shouldStopExternalOnQuit = false
+    private var lastInstallTargetRoot: String?
     private weak var actualSizeMenuItem: NSMenuItem?
+    private let powerAssertion = PowerAssertionManager()
+    private let metricsTracker = ResourceMetricsTracker()
 
     override init() {
         let cfg = ConfigStore.shared
         self.logBuffer = LogRingBuffer(logFilePath: cfg.logFilePath)
         self.processManager = BackendProcessManager(logBuffer: logBuffer)
+        self.invokeUpdater = InvokeUpdater(logBuffer: logBuffer)
         self.healthMonitor = HealthMonitor()
         self.systemEvents = SystemEventMonitor()
         self.mainWindowController = MainWebWindowController()
@@ -99,12 +106,30 @@ final class AppCoordinator: NSObject {
         mainWindowController.bridge.onRequestOpenConsole = { [weak self] in self?.showConsoleWindow() }
         mainWindowController.bridge.onRequestOpenPreferences = { [weak self] in self?.showPreferences() }
         mainWindowController.bridge.onRequestPickRootDir = { [weak self] in self?.pickRootDirectoryAndStart() }
+        mainWindowController.bridge.onRequestSetMirrors = { [weak self] pypi, hf in
+            self?.applyOnboardingMirrors(pypiRaw: pypi, hfRaw: hf)
+        }
+        mainWindowController.bridge.onRequestSetLanguage = { [weak self] langRaw in
+            self?.applyOnboardingLanguage(langRaw)
+        }
+        mainWindowController.bridge.onRequestInstallInvokeAI = { [weak self] pypi, hf in
+            self?.applyOnboardingMirrors(pypiRaw: pypi, hfRaw: hf)
+            self?.pickDirectoryAndInstallInvokeAI()
+        }
+        mainWindowController.bridge.onRequestCancelInstall = { [weak self] in
+            self?.invokeUpdater.cancelCurrentTask()
+        }
+        mainWindowController.bridge.onRequestResumeInstall = { [weak self] in
+            self?.resumePendingInstall()
+        }
 
         consoleWindowController.onOpenMainWindow = { [weak self] in self?.showMainWindow() }
         consoleWindowController.onOpenTerminal = { TerminalLauncher.openInteractiveTerminal() }
         consoleWindowController.onToggleService = { [weak self] in self?.toggleService() }
         consoleWindowController.onRestartService = { [weak self] in self?.restartService() }
+        consoleWindowController.onCopyDiagnostics = { [weak self] in self?.copyDiagnosticsReport() }
 
+        statusBarController.onMenuWillOpen = { [weak self] in self?.refreshResourceMetrics() }
         statusBarController.onOpenMainWindow = { [weak self] in self?.showMainWindow() }
         statusBarController.onOpenInBrowser = { [weak self] in self?.openInDefaultBrowser() }
         statusBarController.onOpenConsole = { [weak self] in self?.showConsoleWindow() }
@@ -113,7 +138,11 @@ final class AppCoordinator: NSObject {
         statusBarController.onRestartService = { [weak self] in self?.restartService() }
         statusBarController.onOpenRootDir = { [weak self] in self?.openRootDirectory() }
         statusBarController.onOpenOutputsDir = { [weak self] in self?.openOutputsDirectory() }
+        statusBarController.onCopyLatestOutput = { [weak self] in self?.copyLatestOutput() }
+        statusBarController.onCopyLANURL = { [weak self] in self?.copyLANURL() }
         statusBarController.onOpenPreferences = { [weak self] in self?.showPreferences() }
+        statusBarController.onCheckInvokeUpdates = { [weak self] in self?.checkInvokeAIUpdates() }
+        statusBarController.onCheckUpdates = { [weak self] in self?.checkForUpdates() }
         statusBarController.onQuit = { NSApp.terminate(nil) }
 
         preferencesWindowController.onSettingsChanged = { [weak self] needsRestart in
@@ -123,6 +152,7 @@ final class AppCoordinator: NSObject {
             self.mainWindowController.applyTitlebarStyle()
             self.systemEvents.setGlobalHotkeyEnabled(cfg.globalHotkeyEnabled)
             self.logBuffer.updateLogFilePath(cfg.logFilePath)
+            self.syncPowerAssertion()
             // Live-reload localization across all menus and windows
             NSApp.mainMenu = self.buildMainMenu()
             self.statusBarController.rebuildMenu()
@@ -135,13 +165,18 @@ final class AppCoordinator: NSObject {
         }
 
         logSubscriptionId = logBuffer.subscribe { [weak self] chunk in
-            guard let self = self, self.state == .starting else { return }
+            guard let self = self else { return }
+            let isInstalling = self.invokeUpdater.isUpdating
+            guard self.state == .starting || isInstalling else { return }
             let lines = chunk
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             guard let lastLine = lines.last else { return }
-            let (percent, stageText) = self.classifyStartupProgress(for: lines.joined(separator: "\n"))
+            let joined = lines.joined(separator: "\n")
+            let (percent, stageText) = isInstalling
+                ? self.classifyInstallOrUpgradeProgress(for: joined)
+                : self.classifyStartupProgress(for: joined)
             self.mainWindowController.updateStartingProgress(
                 percent: percent,
                 stageText: stageText,
@@ -265,7 +300,10 @@ final class AppCoordinator: NSObject {
     }
 
     func shutdown() {
+        mainWindowController.persistWindowState()
+        consoleWindowController.persistWindowState()
         healthMonitor.stop()
+        powerAssertion.release()
         systemEvents.setGlobalHotkeyEnabled(false)
         state = .stopping
         processManager.stopSync(includeExternal: shouldStopExternalOnQuit, timeoutSeconds: 5.0)
@@ -296,12 +334,23 @@ final class AppCoordinator: NSObject {
                         self.mainWindowController.loadInvokeAppIfNeeded(force: true)
                     } else {
                         self.state = .portConflict(port: cfg.port)
-                        self.logBuffer.appendSystem("启动中止：端口 \(cfg.port) 已被其他非 InvokeAI 程序占用。")
-                        self.mainWindowController.showErrorPage(
-                            title: "端口 \(cfg.port) 已被占用",
-                            detail: "检测到本地 \(cfg.host):\(cfg.port) 已被其他程序监听，因此无法启动 InvokeAI。\n请关闭占用该端口的程序，或点击下方「打开偏好设置」更换服务端口。",
-                            showPreferencesButton: true
-                        )
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let occupant = NetworkDiagnostics.describePortOccupant(port: cfg.port)
+                            DispatchQueue.main.async {
+                                let occupantLine = occupant.map {
+                                    L10n.t("占用进程：\($0)\n", "Occupied by: \($0)\n")
+                                } ?? ""
+                                self.logBuffer.appendSystem("启动中止：端口 \(cfg.port) 已被其他非 InvokeAI 程序占用\(occupant.map { " (\($0))" } ?? "")。")
+                                self.mainWindowController.showErrorPage(
+                                    title: L10n.t("端口 \(cfg.port) 已被占用", "Port \(cfg.port) Is In Use"),
+                                    detail: L10n.t(
+                                        "\(occupantLine)检测到本地 \(cfg.host):\(cfg.port) 已被其他程序监听，因此无法启动 InvokeAI。\n请关闭占用该端口的程序，或点击下方「打开偏好设置」更换服务端口。",
+                                        "\(occupantLine)\(cfg.host):\(cfg.port) is already in use by another process.\nClose the conflicting process or open Settings to change the port."
+                                    ),
+                                    showPreferencesButton: true
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -382,6 +431,27 @@ final class AppCoordinator: NSObject {
                 state = .idle
             }
         }
+        refreshResourceMetrics()
+    }
+
+    private func classifyInstallOrUpgradeProgress(for text: String) -> (Int, String?) {
+        let lower = text.lowercased()
+        if text.contains("安装成功") || text.contains("已成功更新") || lower.contains("successfully installed") || lower.contains("installed ") {
+            return (94, L10n.t("安装完成，正在准备启动 InvokeAI…", "Install complete, starting InvokeAI…"))
+        }
+        if lower.contains("installing collected") || lower.contains("building wheel") || lower.contains("prepared ") {
+            return (78, L10n.t("正在安装与配置依赖包…", "Installing & configuring packages…"))
+        }
+        if lower.contains("downloading") || lower.contains("fetching") || lower.contains("using cached") {
+            return (56, L10n.t("正在下载 InvokeAI 与依赖包…", "Downloading InvokeAI & dependencies…"))
+        }
+        if lower.contains("resolved ") || lower.contains("collecting ") || lower.contains("resolving") {
+            return (36, L10n.t("正在解析依赖关系…", "Resolving dependencies…"))
+        }
+        if text.contains("虚拟环境") || lower.contains("creating virtual environment") || lower.contains("using cpython") {
+            return (22, L10n.t("正在准备 Python 3.12 虚拟环境…", "Preparing Python 3.12 virtual environment…"))
+        }
+        return (18, nil)
     }
 
     private func classifyStartupProgress(for text: String) -> (Int, String?) {
@@ -439,6 +509,105 @@ final class AppCoordinator: NSObject {
         }
     }
 
+    private func applyOnboardingLanguage(_ raw: String) {
+        guard let lang = AppLanguage(rawValue: raw) else { return }
+        ConfigStore.shared.appLanguage = lang
+        NSApp.mainMenu = buildMainMenu()
+        statusBarController.rebuildMenu()
+        consoleWindowController.refreshLocalization()
+        preferencesWindowController.refreshLocalization()
+        syncUIWithState()
+        mainWindowController.showOnboardingPage(currentPath: ConfigStore.shared.invokeRoot)
+    }
+
+    private func applyOnboardingMirrors(pypiRaw: String?, hfRaw: String?) {
+        let cfg = ConfigStore.shared
+        if let pypi = pypiRaw, let preset = PyPIMirrorPreset(rawValue: pypi) {
+            cfg.pypiMirrorPreset = preset
+        }
+        if let hf = hfRaw, let preset = HFMirrorPreset(rawValue: hf) {
+            cfg.hfMirrorPreset = preset
+        }
+    }
+
+    private func pickDirectoryAndInstallInvokeAI() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = L10n.t("安装到此目录", "Install Here")
+        panel.message = L10n.t(
+            "请选择或新建 InvokeAI 的安装根目录（推荐 ~/InvokeAI）",
+            "Select or create a root directory for InvokeAI (e.g. ~/InvokeAI)"
+        )
+        panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self = self, response == .OK, let url = panel.url else { return }
+            self.runFreshInvokeInstall(into: url.path)
+        }
+
+        if let win = mainWindowController.window {
+            panel.beginSheetModal(for: win, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
+        }
+    }
+
+    private func resumePendingInstall() {
+        let target = lastInstallTargetRoot ?? ConfigStore.shared.invokeRoot
+        runFreshInvokeInstall(into: target)
+    }
+
+    private func runFreshInvokeInstall(into targetPath: String) {
+        lastInstallTargetRoot = targetPath
+        let existingBin = "\(targetPath)/.venv/bin/invokeai-web"
+        if FileManager.default.isExecutableFile(atPath: existingBin) {
+            ConfigStore.shared.invokeRoot = targetPath
+            startService()
+            return
+        }
+
+        let isResumingVenv = FileManager.default.isExecutableFile(atPath: "\(targetPath)/.venv/bin/python")
+        let cfg = ConfigStore.shared
+        let mirrorLabel = cfg.effectivePyPIIndexURL != nil
+            ? cfg.pypiMirrorPreset.displayName
+            : L10n.t("PyPI 官方源", "Official PyPI")
+
+        mainWindowController.showInstallProgressPage(
+            title: isResumingVenv
+                ? L10n.t("继续安装 InvokeAI", "Resuming InvokeAI Install")
+                : L10n.t("正在安装 InvokeAI", "Installing InvokeAI"),
+            targetPath: targetPath,
+            mirrorLabel: mirrorLabel,
+            isResumingVenv: isResumingVenv
+        )
+
+        invokeUpdater.installInvokeAI(into: targetPath) { [weak self] outcome, message in
+            guard let self = self else { return }
+            switch outcome {
+            case .succeeded:
+                ConfigStore.shared.invokeRoot = targetPath
+                self.startService()
+            case .cancelled:
+                self.mainWindowController.showErrorPage(
+                    title: L10n.t("安装已暂停", "Installation Paused"),
+                    detail: L10n.t("已下载的部分已保留，随时可点击下方按钮继续安装。", "Already downloaded files are preserved. Click below to continue anytime."),
+                    showPreferencesButton: true,
+                    showResumeInstallButton: true
+                )
+            case .failed:
+                self.mainWindowController.showErrorPage(
+                    title: L10n.t("InvokeAI 安装未完成", "InvokeAI Installation Failed"),
+                    detail: message ?? L10n.t("已下载的部分已保留，请查看日志或切换镜像后继续安装。", "Downloaded files are preserved. Check logs or switch mirror and retry."),
+                    showPreferencesButton: true,
+                    showResumeInstallButton: true
+                )
+            }
+        }
+    }
+
     private func pickRootDirectoryAndStart() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -473,6 +642,7 @@ final class AppCoordinator: NSObject {
     private func syncUIWithState() {
         statusBarController.updateState(service: state, queue: queueState)
         consoleWindowController.updateState(state)
+        refreshResourceMetrics()
         switch state {
         case .running(_, let v), .externalAttached(let v):
             mainWindowController.window?.title = v.map { "Bistre · InvokeAI v\($0)" } ?? "Bistre"
@@ -489,6 +659,47 @@ final class AppCoordinator: NSObject {
         }
     }
 
+    private func syncPowerAssertion() {
+        let shouldHold: Bool
+        if ConfigStore.shared.preventSleepWhileBusy, case .busy = queueState {
+            shouldHold = true
+        } else {
+            shouldHold = false
+        }
+        let wasActive = powerAssertion.isActive
+        powerAssertion.setActive(shouldHold)
+        if powerAssertion.isActive != wasActive {
+            if powerAssertion.isActive {
+                logBuffer.appendSystem("检测到生图任务进行中，已自动开启防休眠保护。")
+            } else {
+                logBuffer.appendSystem("生图队列已空闲，已释放防休眠保护。")
+            }
+        }
+    }
+
+    private func refreshResourceMetrics() {
+        let isExternalHealthy: Bool
+        if case .externalAttached = state {
+            isExternalHealthy = true
+        } else {
+            isExternalHealthy = false
+        }
+        let snapshot = metricsTracker.sample(
+            managedPID: processManager.managedPID,
+            isExternalHealthy: isExternalHealthy,
+            port: ConfigStore.shared.port,
+            caffeinateActive: powerAssertion.isActive
+        )
+        let lanURL: String?
+        if ConfigStore.shared.allowLANAccess, state.isHealthy, let ip = NetworkDiagnostics.localLANIPAddress() {
+            lanURL = "http://\(ip):\(ConfigStore.shared.port)"
+        } else {
+            lanURL = nil
+        }
+        statusBarController.updateMetrics(snapshot: snapshot, lanURL: lanURL)
+        consoleWindowController.updateMemorySummary(snapshot.consoleSummary)
+    }
+
     // MARK: - Window & Utility Actions
     @objc func showMainWindow() {
         clearUnreadCompletion()
@@ -500,6 +711,200 @@ final class AppCoordinator: NSObject {
     @objc func openTerminal() { TerminalLauncher.openInteractiveTerminal() }
     @objc func openRootDirectory() { NSWorkspace.shared.open(URL(fileURLWithPath: ConfigStore.shared.invokeRoot)) }
     @objc func openOutputsDirectory() { NSWorkspace.shared.open(URL(fileURLWithPath: ConfigStore.shared.outputsDirPath)) }
+
+    @objc func copyLatestOutput() {
+        guard let url = OutputFinder.latestOutputImageURL(in: ConfigStore.shared.outputsDirPath) else {
+            NSSound.beep()
+            logBuffer.appendSystem("输出目录中未找到可复制的图片。")
+            return
+        }
+        if OutputFinder.copyImageToPasteboard(url) {
+            logBuffer.appendSystem("已复制最新出图到剪贴板：\(url.lastPathComponent)")
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    @objc func revealLatestOutput() {
+        guard let url = OutputFinder.latestOutputImageURL(in: ConfigStore.shared.outputsDirPath) else {
+            openOutputsDirectory()
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc func copyLANURL() {
+        guard let ip = NetworkDiagnostics.localLANIPAddress() else {
+            NSSound.beep()
+            return
+        }
+        let urlString = "http://\(ip):\(ConfigStore.shared.port)"
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(urlString, forType: .string)
+        logBuffer.appendSystem("已复制局域网访问地址：\(urlString)")
+    }
+
+    @objc func copyDiagnosticsReport() {
+        let report = DiagnosticsReportBuilder.build(
+            serviceState: state,
+            managedPID: processManager.managedPID,
+            caffeinateActive: powerAssertion.isActive,
+            logBuffer: logBuffer
+        )
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(report, forType: .string)
+        logBuffer.appendSystem("已复制诊断报告到剪贴板。")
+    }
+
+    @objc func checkForUpdates() {
+        UpdateChecker.checkForUpdatesInteractive()
+    }
+
+    private var currentRunningInvokeVersion: String? {
+        switch state {
+        case .running(_, let v), .externalAttached(let v):
+            return v
+        default:
+            return nil
+        }
+    }
+
+    @objc func checkInvokeAIUpdates() {
+        if invokeUpdater.isUpdating {
+            showConsoleWindow()
+            return
+        }
+
+        let cfg = ConfigStore.shared
+        guard FileManager.default.isExecutableFile(atPath: cfg.invokeBinPath) else {
+            let alert = NSAlert()
+            alert.messageText = L10n.t("未检测到 InvokeAI 环境", "InvokeAI Not Found")
+            alert.informativeText = L10n.t(
+                "请先在偏好设置中选择正确的 InvokeAI 根目录（包含 .venv）。",
+                "Please select a valid InvokeAI root directory (containing .venv) in Settings first."
+            )
+            alert.addButton(withTitle: L10n.t("打开偏好设置", "Open Settings"))
+            alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+            if alert.runModal() == .alertFirstButtonReturn {
+                showPreferences()
+            }
+            return
+        }
+
+        logBuffer.appendSystem("正在查询 InvokeAI 最新版本…")
+        invokeUpdater.checkLatestVersion(runningVersion: currentRunningInvokeVersion) { [weak self] result in
+            guard let self = self else { return }
+
+            if let latest = result.latestVersion {
+                if result.hasUpdate {
+                    let currentText = result.localVersion.map { "v\($0)" } ?? L10n.t("未知版本", "unknown")
+                    let alert = NSAlert()
+                    alert.messageText = L10n.t("发现新版 InvokeAI v\(latest)", "InvokeAI v\(latest) Available")
+                    alert.informativeText = L10n.t(
+                        "当前版本：\(currentText)\n最新版本：v\(latest)\n查询来源：\(result.sourceLabel)\n\n点击「立即更新」后，Bistre 将自动停止后台服务、备份 invokeai.db 数据库、在实时日志控制台执行升级，完成后自动重启服务。",
+                        "Current: \(currentText)\nLatest: v\(latest)\nSource: \(result.sourceLabel)\n\nBistre will stop the backend, back up invokeai.db, run the upgrade in Live Logs, and restart automatically."
+                    )
+                    alert.addButton(withTitle: L10n.t("立即更新", "Update Now"))
+                    alert.addButton(withTitle: L10n.t("查看更新日志", "Release Notes"))
+                    alert.addButton(withTitle: L10n.t("稍后再说", "Later"))
+
+                    let resp = alert.runModal()
+                    if resp == .alertFirstButtonReturn {
+                        self.confirmAndStartInvokeUpgrade(currentVersion: result.localVersion, targetVersion: latest)
+                    } else if resp == .alertSecondButtonReturn {
+                        NSWorkspace.shared.open(result.releaseNotesURL)
+                    }
+                } else {
+                    let currentText = result.localVersion.map { "v\($0)" } ?? "v\(latest)"
+                    let alert = NSAlert()
+                    alert.messageText = L10n.t("InvokeAI 已是最新版本", "InvokeAI Is Up to Date")
+                    alert.informativeText = L10n.t(
+                        "当前本地版本 \(currentText) 已是最新正式版。\n查询来源：\(result.sourceLabel)",
+                        "Your local InvokeAI (\(currentText)) is already up to date.\nSource: \(result.sourceLabel)"
+                    )
+                    alert.addButton(withTitle: L10n.t("好的", "OK"))
+                    alert.addButton(withTitle: L10n.t("查看更新日志", "Release Notes"))
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        NSWorkspace.shared.open(result.releaseNotesURL)
+                    }
+                }
+            } else {
+                let alert = NSAlert()
+                alert.messageText = L10n.t("检查 InvokeAI 更新失败", "Failed to Check InvokeAI Updates")
+                alert.informativeText = L10n.t(
+                    "无法从 \(result.sourceLabel) 获取最新版本信息。\n\(result.errorMessage ?? "")\n\n你可以在「偏好设置 → PyPI 镜像源」中切换国内镜像后重试。",
+                    "Could not fetch latest version from \(result.sourceLabel).\n\(result.errorMessage ?? "")\n\nYou can try switching the PyPI mirror in Settings."
+                )
+                alert.addButton(withTitle: L10n.t("打开偏好设置", "Open Settings"))
+                alert.addButton(withTitle: L10n.t("关闭", "Close"))
+                if alert.runModal() == .alertFirstButtonReturn {
+                    self.showPreferences()
+                }
+            }
+        }
+    }
+
+    private func confirmAndStartInvokeUpgrade(currentVersion: String?, targetVersion: String) {
+        if case .busy(let inProgress, let pending) = queueState {
+            let alert = NSAlert()
+            alert.messageText = L10n.t("InvokeAI 当前正在生图", "InvokeAI Jobs Are Running")
+            alert.informativeText = L10n.t(
+                "当前有 \(inProgress) 个进行中、\(pending) 个排队中的任务。立即更新将停止后台服务并中断当前任务，确定继续吗？",
+                "There are \(inProgress) active and \(pending) queued jobs. Updating now will stop the backend. Continue?"
+            )
+            alert.addButton(withTitle: L10n.t("停止任务并更新", "Stop Jobs & Update"))
+            alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+            if alert.runModal() != .alertFirstButtonReturn {
+                return
+            }
+        }
+
+        let cfg = ConfigStore.shared
+        let mirrorLabel = cfg.effectivePyPIIndexURL != nil
+            ? cfg.pypiMirrorPreset.displayName
+            : L10n.t("PyPI 官方源", "Official PyPI")
+
+        state = .stopping
+        mainWindowController.showInstallProgressPage(
+            title: L10n.t("正在更新 InvokeAI 至 v\(targetVersion)", "Updating InvokeAI to v\(targetVersion)"),
+            targetPath: cfg.invokeRoot,
+            mirrorLabel: mirrorLabel,
+            isResumingVenv: true
+        )
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            self.processManager.stopSync(includeExternal: true, timeoutSeconds: 5.0)
+
+            DispatchQueue.main.async {
+                self.state = .idle
+                self.invokeUpdater.upgradeInvokeAI(
+                    currentVersion: currentVersion,
+                    targetVersion: targetVersion
+                ) { [weak self] outcome, message in
+                    guard let self = self else { return }
+                    switch outcome {
+                    case .succeeded:
+                        self.startService()
+                    case .cancelled:
+                        self.mainWindowController.showErrorPage(
+                            title: L10n.t("InvokeAI 更新已取消", "InvokeAI Update Cancelled"),
+                            detail: message ?? L10n.t("已下载的依赖包已保留本地缓存，可随时重启原版本或再次更新。", "Downloaded packages are cached locally. You can restart or update again anytime."),
+                            showPreferencesButton: true
+                        )
+                    case .failed:
+                        self.mainWindowController.showErrorPage(
+                            title: L10n.t("InvokeAI 更新未完成", "InvokeAI Update Failed"),
+                            detail: message ?? L10n.t("请打开实时日志查看详细输出。", "Open Live Logs for detailed output."),
+                            showPreferencesButton: true
+                        )
+                    }
+                }
+            }
+        }
+    }
     @objc func reloadWebView() { mainWindowController.reload() }
     @objc func hardReloadWebView() { mainWindowController.hardReload() }
     @objc func zoomIn() { mainWindowController.zoomIn() }
@@ -539,6 +944,7 @@ final class AppCoordinator: NSObject {
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Bistre")
         appMenu.addItem(makeMenuItem(L10n.t("关于 Bistre", "About Bistre"), action: #selector(showAbout)))
+        appMenu.addItem(makeMenuItem(L10n.t("检查 Bistre 更新…", "Check Bistre Updates…"), action: #selector(checkForUpdates)))
         appMenu.addItem(.separator())
         appMenu.addItem(makeMenuItem(L10n.t("偏好设置…", "Settings…"), action: #selector(showPreferences), key: ","))
         appMenu.addItem(.separator())
@@ -597,6 +1003,10 @@ final class AppCoordinator: NSObject {
         serviceMenu.addItem(.separator())
         serviceMenu.addItem(makeMenuItem(L10n.t("重启后台服务", "Restart Backend"), action: #selector(restartService)))
         serviceMenu.addItem(makeMenuItem(L10n.t("启动 / 停止后台服务", "Start / Stop Backend"), action: #selector(toggleService)))
+        serviceMenu.addItem(makeMenuItem(L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…"), action: #selector(checkInvokeAIUpdates)))
+        serviceMenu.addItem(.separator())
+        serviceMenu.addItem(makeMenuItem(L10n.t("复制最新出图", "Copy Latest Image"), action: #selector(copyLatestOutput)))
+        serviceMenu.addItem(makeMenuItem(L10n.t("复制诊断报告", "Copy Diagnostics Report"), action: #selector(copyDiagnosticsReport)))
         serviceMenu.addItem(.separator())
         serviceMenu.addItem(makeMenuItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(openRootDirectory)))
         serviceMenu.addItem(makeMenuItem(L10n.t("打开输出目录", "Open Outputs Folder"), action: #selector(openOutputsDirectory)))

@@ -8,11 +8,13 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     private let scrollView = NSScrollView()
     private let statusDotView = NSImageView()
     private let statusLabel = NSTextField(labelWithString: "")
+    private let memoryLabel = NSTextField(labelWithString: "")
     private let searchField = NSSearchField()
     private let toggleButton = NSButton()
     private let openMainBtn = NSButton()
     private let openTermBtn = NSButton()
     private let restartBtn = NSButton()
+    private let copyDiagBtn = NSButton()
     private let revealLogBtn = NSButton()
     private let clearBtn = NSButton()
     private var lastState: ServiceState = .idle
@@ -23,6 +25,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     var onOpenTerminal: (() -> Void)?
     var onToggleService: (() -> Void)?
     var onRestartService: (() -> Void)?
+    var onCopyDiagnostics: (() -> Void)?
 
     init(logBuffer: LogRingBuffer) {
         self.logBuffer = logBuffer
@@ -38,12 +41,20 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.titlebarAppearsTransparent = true
         panel.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
-        if !panel.setFrameUsingName("BistreConsoleWindow") {
+        if let savedStr = ConfigStore.shared.savedConsoleFrame {
+            let rect = NSRectFromString(savedStr)
+            if rect.width >= 680 && rect.height >= 380 && Self.isRectVisibleOnAnyScreen(rect) {
+                panel.setFrame(rect, display: false)
+            } else if !panel.setFrameUsingName("BistreConsoleWindow") {
+                panel.center()
+            }
+        } else if !panel.setFrameUsingName("BistreConsoleWindow") {
             panel.center()
         }
-        panel.setFrameAutosaveName("BistreConsoleWindow")
 
         super.init(window: panel)
+        shouldCascadeWindows = false
+        panel.setFrameAutosaveName("BistreConsoleWindow")
         panel.delegate = self
         setupUI()
         bindLogBuffer()
@@ -72,7 +83,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         statusLabel.textColor = .labelColor
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let statusStack = NSStackView(views: [statusDotView, statusLabel])
+        memoryLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        memoryLabel.textColor = .secondaryLabelColor
+        memoryLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let statusStack = NSStackView(views: [statusDotView, statusLabel, memoryLabel])
         statusStack.orientation = .horizontal
         statusStack.spacing = 6
         statusStack.alignment = .centerY
@@ -86,6 +101,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         configureIconButton(openMainBtn, symbol: "macwindow", tip: L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain))
         configureIconButton(openTermBtn, symbol: "apple.terminal", tip: L10n.t("打开交互终端 (已激活 venv)", "Open Interactive Terminal (.venv)"), action: #selector(handleOpenTerm))
         configureIconButton(restartBtn, symbol: "arrow.clockwise", tip: L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart))
+        configureIconButton(copyDiagBtn, symbol: "doc.on.clipboard", tip: L10n.t("复制诊断报告（环境信息 + 最近日志）", "Copy Diagnostics Report"), action: #selector(handleCopyDiagnostics))
         configureIconButton(revealLogBtn, symbol: "doc.text.magnifyingglass", tip: L10n.t("在访达中显示日志文件", "Reveal Log File in Finder"), action: #selector(handleRevealLog))
         configureIconButton(clearBtn, symbol: "trash", tip: L10n.t("清空控制台日志", "Clear Console Logs"), action: #selector(handleClear))
 
@@ -96,7 +112,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         toggleButton.target = self
         toggleButton.action = #selector(handleToggle)
 
-        let stack = NSStackView(views: [searchField, openMainBtn, openTermBtn, toggleButton, restartBtn, revealLogBtn, clearBtn])
+        let stack = NSStackView(views: [searchField, openMainBtn, openTermBtn, toggleButton, restartBtn, copyDiagBtn, revealLogBtn, clearBtn])
         stack.orientation = .horizontal
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -170,6 +186,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         openMainBtn.toolTip = L10n.t("显示主窗口", "Show Main Window")
         openTermBtn.toolTip = L10n.t("打开交互终端 (已激活 venv)", "Open Interactive Terminal (.venv)")
         restartBtn.toolTip = L10n.t("重启后台服务", "Restart Backend")
+        copyDiagBtn.toolTip = L10n.t("复制诊断报告（环境信息 + 最近日志）", "Copy Diagnostics Report")
         revealLogBtn.toolTip = L10n.t("在访达中显示日志文件", "Reveal Log File in Finder")
         clearBtn.toolTip = L10n.t("清空控制台日志", "Clear Console Logs")
         updateState(lastState)
@@ -233,13 +250,47 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         }
     }
 
+    func updateMemorySummary(_ summary: String?) {
+        if let summary = summary, !summary.isEmpty {
+            memoryLabel.stringValue = "·  \(summary)"
+            memoryLabel.isHidden = false
+        } else {
+            memoryLabel.stringValue = ""
+            memoryLabel.isHidden = true
+        }
+    }
+
     func showAndFocus() {
         window?.orderFrontRegardless()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        persistWindowState()
         sender.orderOut(nil)
         return false
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        persistWindowState()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        persistWindowState()
+    }
+
+    func persistWindowState() {
+        guard let win = window else { return }
+        let frame = win.frame
+        guard frame.width >= 680 && frame.height >= 380 else { return }
+        ConfigStore.shared.savedConsoleFrame = NSStringFromRect(frame)
+        win.saveFrame(usingName: "BistreConsoleWindow")
+    }
+
+    private static func isRectVisibleOnAnyScreen(_ rect: NSRect) -> Bool {
+        NSScreen.screens.contains { screen in
+            let intersection = screen.visibleFrame.intersection(rect)
+            return intersection.width >= 160 && intersection.height >= 120
+        }
     }
 
     private func renderFullSnapshot() {
@@ -311,6 +362,14 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     @objc private func handleOpenTerm() { onOpenTerminal?() }
     @objc private func handleToggle() { onToggleService?() }
     @objc private func handleRestart() { onRestartService?() }
+
+    @objc private func handleCopyDiagnostics() {
+        onCopyDiagnostics?()
+        copyDiagBtn.image = symbolImage("checkmark", color: .systemGreen, size: 13)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.copyDiagBtn.image = self?.symbolImage("doc.on.clipboard", size: 13)
+        }
+    }
 
     @objc private func handleClear() {
         logBuffer.clear()

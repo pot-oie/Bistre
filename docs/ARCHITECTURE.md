@@ -20,29 +20,31 @@ This document defines the layered architecture, module boundaries, service state
 ```mermaid
 flowchart TB
     subgraph UI["UI Layer (Sources/Bistre/UI)"]
-        StatusBar["StatusBarController\nVector status icon · Text-only menu"]
-        Console["ConsoleWindowController\nLive logs · Highlighting · Filter"]
-        Prefs["PreferencesWindowController\nLive path validation · Settings"]
+        StatusBar["StatusBarController\n6-state icon · Metrics · Recent outputs · LAN URL"]
+        Console["ConsoleWindowController\nNon-activating panel · Live logs · Diagnostics"]
+        Prefs["PreferencesWindowController\nNon-activating panel · Path validation · Settings"]
         Term["TerminalLauncher\nGhostty / Terminal / iTerm2 / Warp"]
     end
 
     subgraph Web["Web Layer (Sources/Bistre/Web)"]
-        MainWin["MainWebWindowController\nInvokeWebView · Hide-on-close · Compact bar"]
-        Bridge["WebViewBridge\nBlob export · Theme sync · Uploads · Links"]
-        Loading["LoadingPageHTML\nStartup screen · Port conflict & crash pages"]
+        MainWin["MainWebWindowController\nInvokeWebView · Overlay splash · SPA readiness"]
+        Bridge["WebViewBridge\nBlob export · Theme sync · Readiness · Uploads"]
+        Loading["LoadingPageHTML\n4-stage splash · Onboarding · Error pages"]
     end
 
     subgraph App["App Coordination Layer (Sources/Bistre/App)"]
         Delegate["AppDelegate\nNSApplication lifecycle hooks"]
-        Coord["AppCoordinator\nState machine · Event routing · Quit guard"]
+        Coord["AppCoordinator\nState machine · Power guard · Event routing"]
     end
 
     subgraph Core["Core Layer (Sources/Bistre/Core)"]
-        Proc["BackendProcessManager\nPOSIX process group (setpgid/killpg)"]
+        Proc["BackendProcessManager\nPOSIX process group · LAN bind · Mirror env"]
+        Updater["InvokeUpdater\nPyPI/Mirror version check · DB backup · uv/pip"]
         Health["HealthMonitor\nTwo-tier probe · TCP port check · Queue API"]
+        Diag["SystemDiagnostics\nIOPMAssertion · RSS/Pressure · Outputs · lsof · Updates"]
         SysEv["SystemEventMonitor\nWake observer · Carbon global hotkey"]
         Log["LogRingBuffer\nBounded ring buffer · 10MB async rotation"]
-        Cfg["ConfigStore\nUserDefaults persistence"]
+        Cfg["ConfigStore & L10n\nUserDefaults · Mirror presets · EN/ZH L10n"]
     end
 
     Backend["Local invokeai-web (Python 3.12)"]
@@ -50,12 +52,13 @@ flowchart TB
     Delegate --> Coord
     Coord --> StatusBar & Console & Prefs & Term
     Coord --> MainWin
-    Coord --> Proc & Health & SysEv & Log
+    Coord --> Proc & Updater & Health & Diag & SysEv & Log
     MainWin --> Bridge & Loading
     Console --> Log
     Prefs --> Cfg
     Proc -->|"POSIX Process Group"| Backend
     Proc -->|"stdout/stderr Pipe"| Log
+    Updater -->|"uv/pip stdout/stderr"| Log
     Health -->|"HTTP / TCP"| Backend
     MainWin <-->|"HTTP / WebSocket"| Backend
 ```
@@ -68,18 +71,22 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `App/` | `AppDelegate.swift` | Forward macOS application lifecycle hooks to `AppCoordinator` | Contain business logic or UI layout |
 | `App/` | `AppCoordinator.swift` | Own `ServiceState`, wire callbacks, build main/Dock menus, coordinate startup/wake/quit | Directly manipulate `Process`, `URLSession`, or `WKWebView` internals |
-| `Core/` | `ConfigStore.swift` | Define persistence keys, defaults (`~/InvokeAI`), and derived URLs/paths | Depend on `UI` or `Web` layers |
-| `Core/` | `BackendProcessManager.swift` | Spawn `invokeai-web` in its own process group, capture pipes, graceful stop (`SIGTERM` → `SIGKILL`) | Hold windows or present alerts |
+| `Core/` | `ConfigStore.swift` | Define persistence keys, defaults (`~/InvokeAI`), PyPI/HF mirror presets & env builder, and derived URLs/paths | Depend on `UI` or `Web` layers |
+| `Core/` | `BackendProcessManager.swift` | Spawn `invokeai-web` in its own process group with mirror env injection, capture pipes, graceful stop (`SIGTERM` → `SIGKILL`) | Hold windows or present alerts |
+| `Core/` | `InvokeUpdater.swift` | Fresh InvokeAI installation (`uv` / `pip`), rate-limit-free version detection (Mirror Simple API / PyPI JSON / GitHub web redirect), pre-upgrade `invokeai.db` backup, live-logged upgrades | Present alerts or manipulate windows directly |
 | `Core/` | `HealthMonitor.swift` | All local HTTP/TCP probes (health, port conflict, queue busy status) | Start or stop processes directly |
-| `Core/` | `LogRingBuffer.swift` | Thread-safe bounded ring buffer (5,000 lines), async disk writes with 10 MB rotation | Perform file I/O on the main thread |
+| `Core/` | `LogRingBuffer.swift` | Thread-safe bounded ring buffer (5,000 lines), async disk writes to `~/Library/Logs/Bistre/invokeai.log` with 10 MB rotation | Perform file I/O on the main thread |
 | `Core/` | `SystemEventMonitor.swift` | Observe `NSWorkspace.didWakeNotification` and manage Carbon global hotkey (`⌃⌥I`) | Manipulate windows directly |
-| `Web/` | `MainWebWindowController.swift` | `InvokeWebView` context menu pruning, hide-on-close lifecycle, compact titlebar, theme application | Manage backend processes |
-| `Web/` | `WebViewBridge.swift` | `WKUIDelegate`, `WKNavigationDelegate`, `WKDownloadDelegate`, `WKScriptMessageHandler`, injected scripts | Rely on private InvokeAI React/CSS class names |
+| `Core/` | `SystemDiagnostics.swift` | `IOPMAssertion` sleep guard, process-tree `ri_phys_footprint` (CPU + MPS) & session peak tracking, Mach `host_statistics64` system memory & pressure, latest output lookup/clipboard, LAN IP & `lsof` port occupant, diagnostics bundle, GitHub Releases update check | Directly mutate UI controls |
+| `Core/` | `L10n.swift` | Bilingual EN/ZH string resolution with live switching | Depend on UI controllers |
+| `Web/` | `MainWebWindowController.swift` | `InvokeWebView` context menu pruning, overlay splash cross-dissolve with SPA readiness probe, hide-on-close lifecycle, window frame & fullscreen persistence, zoom & deduplicated theme application | Manage backend processes |
+| `Web/` | `WebViewBridge.swift` | `WKUIDelegate`, `WKNavigationDelegate`, `WKDownloadDelegate`, `WKScriptMessageHandler`, injected scripts, separate last upload/export folder memory | Rely on private InvokeAI React/CSS class names |
 | `Web/` | `LoadingPageHTML.swift` | Dependency-free inline HTML templates for startup and error states | Hardcode backgrounds that ignore saved theme |
-| `UI/` | `StatusBarController.swift` | Vector 18×18pt status icon rendering and minimalist text-only dropdown menu | Add noisy menu item icons or emojis |
-| `UI/` | `ConsoleWindowController.swift` | Subscribe to `LogRingBuffer`, colorize log levels, filter by keyword | Store unbounded log copies |
-| `UI/` | `PreferencesWindowController.swift` | Settings form, live `.venv/bin/invokeai-web` validation, notify coordinator on save | Restart backend directly |
-| `UI/` | `TerminalLauncher.swift` | Launch Ghostty / Terminal / iTerm2 / Warp with `.venv` activated | Block the main thread |
+| `UI/` | `NonactivatingPanel.swift` | Reusable `.nonactivatingPanel` `NSPanel` subclass so auxiliary panels never pull the main window forward | Hold business logic |
+| `UI/` | `StatusBarController.swift` | Vector 18×18pt 6-state status icon rendering, native segmented memory progress view (on-demand `menuWillOpen` refresh), compact high-frequency menu + Tools & Updates submenu | Add noisy menu item icons or emojis |
+| `UI/` | `ConsoleWindowController.swift` | Subscribe to `LogRingBuffer`, persist panel frame, colorize log levels, filter by keyword, display RSS summary, copy diagnostics report | Store unbounded log copies |
+| `UI/` | `PreferencesWindowController.swift` | 3-tab settings panel (General / Backend & Network / Advanced), live `.venv/bin/invokeai-web` validation, PyPI/HF mirror configuration, notify coordinator on save | Restart backend directly |
+| `UI/` | `TerminalLauncher.swift` | Launch Ghostty / Terminal / iTerm2 / Warp with `.venv` and mirror env vars activated | Block the main thread |
 
 ---
 
@@ -112,24 +119,36 @@ stateDiagram-v2
 | `openConsole` | — | Open live log console |
 | `openPrefs` | — | Open Preferences (e.g. from port conflict or onboarding page) |
 | `pickRootDir` | — | Open folder picker from first-run onboarding page |
-| `themeChanged` | `r`, `g`, `b` (0..1), `hex`, `isDark` | Sync frontend theme color to native window & titlebar |
+| `setMirrors` | `pypi`, `hf` | Persist optional PyPI/HF mirror presets selected on onboarding page |
+| `setLanguage` | `lang` | Live-switch UI language directly from the onboarding page |
+| `installInvokeAI` | `pypi`, `hf` | Persist mirrors, pick target folder, and run fresh InvokeAI install with live progress & resume support |
+| `cancelInstall` | — | Gracefully cancel the active install/upgrade process while preserving downloaded package cache |
+| `resumeInstall` | — | Resume an interrupted/failed InvokeAI install reusing existing `.venv` and wheel cache |
+| `workspaceReady` | `gen` | Signal that React SPA root is mounted and painted (2× `requestAnimationFrame`) to trigger splash cross-dissolve |
+| `themeChanged` | `r`, `g`, `b` (0..1), `hex`, `isDark` | Sync frontend theme color to native window & titlebar (deduplicated in Swift) |
 | `saveBlob` | `filename`, `base64` | Save frontend `blob:` canvas exports via native `NSSavePanel` |
 
-### 5.2 Queue Activity & Non-Intrusive Completion Signals
+### 5.2 Queue Activity, Smart Caffeinate & Non-Intrusive Signals
 - `ServiceState` stays strictly focused on backend process health; generation progress is tracked independently via `QueueActivityState` (`idle`, `busy(inProgress, pending)`, `completedUnread(count)`).
+- While `QueueActivityState` is `.busy` (and `preventSleepWhileBusy` is enabled), `PowerAssertionManager` holds `kIOPMAssertionTypePreventUserIdleSystemSleep` and automatically releases it on idle or shutdown.
 - Menu bar 18×18pt signal dot maps 6 states: stopped (42% frame, no dot), starting/stopping (amber breathing), running idle (green steady), generating (sky blue breathing), completed unread (Bistre caramel gold steady), error/conflict (coral red steady).
 - Silent Dock badge (`NSApp.dockTile.badgeLabel`) shows finished count only when the main window is not frontmost, never calls `requestUserAttention` (no bouncing), and clears automatically when the main window becomes key.
 
 ### 5.3 Decoupled Auxiliary Panels
-- `PreferencesWindowController` and `ConsoleWindowController` use `.nonactivatingPanel` `NSPanel` windows and track `returnFocusApp`, ensuring opening or closing them from the menu bar never pulls the background main window forward.
+- `PreferencesWindowController` and `ConsoleWindowController` use `NonactivatingPanel` (`NSPanel` with `.nonactivatingPanel` + `orderFrontRegardless()`), ensuring opening or closing them from the menu bar never pulls the background main window forward.
 
-### 5.2 Process Group Cleanup & External Boundary
+### 5.4 Process Group Cleanup & External Boundary
 - Managed backends are placed in their own POSIX process group (`setpgid`) and terminated via `killpg(pgid, SIGTERM)` (with a 5 s `SIGKILL` fallback) so PyTorch/MPS workers never leak.
 - On `⌘Q`, managed processes are always reclaimed; externally attached processes trigger a prompt allowing the user to either keep or stop them.
 
-### 5.3 Context Menu Pruning
+### 5.5 Context Menu Pruning
 - Never block `contextmenu` globally in JS (which would break InvokeAI's own canvas context menus).
 - Instead, prune browser-centric items (`WKMenuItemIdentifierReload`, `GoBack`, `GoForward`, etc.) natively inside `InvokeWebView.willOpenMenu(_:with:)`.
+
+### 5.6 Mirror Injection & Rate-Limit-Free InvokeAI Updates
+- `ConfigStore.mirrorEnvironmentVariables()` serves as the single source of truth for `PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, and `HF_ENDPOINT`, consumed consistently by `BackendProcessManager`, `InvokeUpdater`, and `TerminalLauncher`.
+- `InvokeUpdater` never calls `api.github.com` (avoiding the 60 req/hr anonymous IP limit on shared proxies): it queries the configured PyPI mirror's PEP 503 Simple index first, falls back to `pypi.org/pypi/invokeai/json`, and uses a `HEAD` redirect on `github.com/.../releases/latest` as a final fallback.
+- Before executing `uv pip install --upgrade invokeai` (or `python -m pip` fallback), `InvokeUpdater` backs up `databases/invokeai.db` with the previous version and timestamp.
 
 ---
 

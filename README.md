@@ -1,47 +1,54 @@
-# Bistre — Native macOS Client for InvokeAI
+# Bistre — InvokeAI 原生 macOS 桌面端
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[简体中文](README.md) | [English](README.en.md)
 
-> **An unofficial, lightweight native macOS desktop client for [InvokeAI](https://github.com/invoke-ai/InvokeAI).**
-> Built with pure SwiftPM + AppKit + `WKWebView` (~440 KB native binary, zero Electron/Node overhead).
+> **非官方、轻量级原生 macOS 桌面客户端，专为 [InvokeAI](https://github.com/invoke-ai/InvokeAI) 打造。**
+> 基于纯 SwiftPM + AppKit + `WKWebView` 构建（约 440 KB 原生二进制，零 Electron / Node 内存开销）。
 
-*Disclaimer: Bistre is an independent, community-made macOS wrapper built to solve personal workflow needs and shared openly. It is not affiliated with, endorsed by, or officially supported by InvokeAI. Please report desktop client issues in this repository rather than official InvokeAI channels.*
-
----
-
-## Features
-
-- **True Single-Process Native macOS Feel**: Main window, Dock presence, `⌘Tab` switching, standard macOS menu bar, fullscreen support, and frame autosave all belong to one native app. Closing the main window (`⌘W`) hides it without destroying the canvas state—clicking the Dock icon restores your workspace in **0 ms**.
-- **Adaptive Theme Titlebar**: Automatically observes InvokeAI theme switches (such as Mocha / Dark / Light), syncing the native window background and light/dark appearance in real time and persisting the palette for the startup screen. Ships with a compact titlebar by default to maximize vertical canvas space.
-- **POSIX Process Group Management & Safe Shutdown**:
-  - Launches local `invokeai-web` in an isolated POSIX process group (`setpgid` / `killpg`), cleanly reclaiming Python/MPS worker processes on exit.
-  - **Smart Quit Protection**: Queries `/api/v1/queue/default/status` before quitting—only prompts when generation/queued tasks are active, and exits immediately when idle.
-  - **External Process Boundary**: If attached to an externally started InvokeAI server, prompts whether to keep it running or stop it on quit.
-- **Diagnostics & Terminal Workflow**:
-  - **Menu Bar**: Minimalist 18×18pt vector viewfinder icon with a subtle status indicator dot and clean text-only menu.
-  - **Live Log Console (`⌘L`)**: Bounded in-memory ring buffer (5,000 lines), async 10 MB log rotation, level-based syntax highlighting, and live keyword filtering.
-  - **Interactive Terminal (`⌘T`)**: Launches **Ghostty** by default (also supports Terminal.app, iTerm2, and Warp) inside your InvokeAI root with `.venv` automatically activated.
-- **System Polish**:
-  - Zero-permission global hotkey **`⌃⌥I` (`Control + Option + I`)** to toggle/focus the main window from anywhere.
-  - Wake-from-sleep health self-check, pre-flight TCP port conflict detection, native `NSOpenPanel` uploads, and `blob:` canvas image export via `NSSavePanel`.
+*免责声明：Bistre 是面向个人工作流痛点独立构建并开源分享的社区 macOS 桌面端，与 InvokeAI 官方无隶属、背书或官方支持关系。桌面端相关问题请在本仓库反馈，而非 InvokeAI 官方渠道。*
 
 ---
 
-## Requirements
+## 核心特性
 
-- macOS 14.0+ (Apple Silicon / Intel)
-- Swift 5.9+ (Xcode Command Line Tools)
-- An existing local InvokeAI installation (defaults to `~/InvokeAI/.venv/bin/invokeai-web`; customizable in Preferences `⌘,`)
+- **原生单进程桌面体验**：主窗口、Dock 图标、`⌘Tab` 切换、主菜单栏、全屏、页面缩放记忆（`⌘+`/`⌘-`/`⌘0`）与窗口尺寸/全屏状态记忆完全归属同一应用；关闭主窗口（`⌘W` / 红叉）仅隐藏不销毁画布状态，再点 Dock 图标 **0ms 恢复原现场**。
+- **自适应主题顶栏与无闪烁双层启动**：自动监听 InvokeAI 前端主题切换（如 Mocha / Dark / Light），实时同步原生窗口底色与深浅外观；启动页作为独立顶层遮罩运行，探测 React 工作台真实挂载并经双帧 `requestAnimationFrame` 绘制就绪后再柔和交叉淡出。
+- **POSIX 进程组托管、智能防休眠与安全退出**：
+  - 使用独立进程组（`setpgid` / `killpg`）托管本地 `invokeai-web`，退出时优雅回收主进程及所有 Python/MPS 子进程。
+  - **生图期间自动防休眠**：队列忙碌时自动持有 `IOPMAssertion` 阻止 Mac 休眠，队列空闲后立刻释放。
+  - **智能退出保护**：退出前探测 `/api/v1/queue/default/status`，仅在存在生图或排队任务时弹窗确认，空闲时直接秒退。
+  - **外部进程边界**：若连接的是外部手动启动的 InvokeAI 实例，退出时会询问保留或一并停止，避免误杀调试进程。
+- **诊断、资源监控与终端工作流**：
+  - **顶部菜单栏与 6 态信号点**：18×18pt 极简取景画框矢量图标 + 6 态状态点（已停止、启停中、运行空闲、生图中、后台完成待查看、异常）；内置极简原生**内存分段进度条视图**（基于 `ri_phys_footprint` 精确统计托管/外部后端进程树的 CPU + Metal/MPS 统一内存占用、本次运行峰值、系统总占用与 Apple Silicon 内存压力）、一键**复制最新出图**、开启局域网共享（`0.0.0.0`）后展示可点击复制的**局域网地址**（方便 iPad/手机访问）；低频目录与更新检查统一折叠于「工具与更新」二级菜单。
+  - **内置 InvokeAI 安装/升级器与双镜像加速**：
+    - **首次引导一键安装**：首次启动未检测到 InvokeAI 时，引导页支持直接选择 PyPI / HF 镜像并一键从零创建标准 Python 3.12 `.venv` 安装 InvokeAI（优先 `uv`，回退 `pip`），也支持关联已有目录，零目录锁定。
+    - **免限流版本检测**：优先通过所选 PyPI 镜像（PEP 503 Simple API）或官方 PyPI JSON API（含 GitHub 网页重定向兜底）查询最新正式版，彻底绕开共享代理节点下 GitHub API 60 次/小时匿名限流问题。
+    - **安全一键升级**：升级前确认队列空闲、自动停服并备份 `databases/invokeai.db`，优先通过 `uv`（或回退 `pip`）在实时日志控制台透明执行升级，完成后自动重启后端。
+    - **PyPI & Hugging Face 镜像源**：在引导页或偏好设置（`⌘,`）中一键切换官方源、清华 TUNA、阿里云、中科大 USTC、HF-Mirror 或自定义地址，自动向 `invokeai-web`（加速工作台 Model Manager 模型权重下载）、安装/更新器与交互终端注入 `PIP_INDEX_URL` / `UV_INDEX_URL` / `HF_ENDPOINT`。
+  - **独立浮窗日志控制台（`⌘L`）**：非激活浮窗（`NSPanel`，不抢主窗口焦点，记忆上次位置与尺寸）、有界环形内存缓冲（5,000 行）+ 10 MB 自动轮转落盘至 `~/Library/Logs/Bistre/`（不污染 InvokeAI 目录）+ 级别高亮 + 关键字过滤 + 实时内存占用 + 一键**复制诊断报告**。
+  - **交互式终端入口（`⌘T`）**：默认支持 **Ghostty**（并兼容系统 Terminal / iTerm2 / Warp），一键进入 InvokeAI 目录并自动激活 `.venv` 与已配置的镜像环境变量。
+- **系统级细节**：
+  - 内置中英文双语界面，支持偏好设置内即时热切换。
+  - 全局快捷键 **`⌃⌥I` (`Control + Option + I`)** 一键呼出/隐藏主窗口（免辅助功能权限）。
+  - 合盖休眠唤醒自检、启动前端口冲突溯源（`lsof` 识别占用进程名与 PID）、原生 `NSOpenPanel` 上传与 `blob:` 画布图片导出（分别记忆上次上传与导出目录）。
 
 ---
 
-## Build & Install
+## 环境要求
+
+- macOS 14.0+（Apple Silicon / Intel）
+- Swift 5.9+（Xcode Command Line Tools）
+- 本地已有 InvokeAI 环境，或首次启动时通过引导页一键新建安装（推荐本机安装 `uv` 以获得最快速度）
+
+---
+
+## 快速构建与安装
 
 ```bash
 ./Scripts/bundle.sh
 ```
 
-This compiles the release binary and installs a signed bundle at `/Applications/Bistre.app`. To persist macOS permissions (such as Launch at Login) across rebuilds using a local self-signed certificate from Keychain:
+脚本会编译 Release 二进制并组装签名安装至 `/Applications/Bistre.app`。如需使用钥匙串中的本地自签名证书保持跨版本权限一致：
 
 ```bash
 BISTRE_SIGN_IDENTITY="Bistre Local Dev" ./Scripts/bundle.sh
@@ -49,43 +56,43 @@ BISTRE_SIGN_IDENTITY="Bistre Local Dev" ./Scripts/bundle.sh
 
 ---
 
-## Keyboard Shortcuts
+## 常用快捷键
 
-| Shortcut | Action |
+| 快捷键 | 功能 |
 | :--- | :--- |
-| `⌃⌥I` | Global toggle / focus Bistre window (works in any app) |
-| `⌘1` | Show and focus main window |
-| `⌘L` | Open Live Log & Console |
-| `⌘T` | Open interactive terminal with `.venv` activated (default: Ghostty) |
-| `⌘,` | Open Preferences |
-| `⌘W` | Hide current window (keeps backend & canvas alive) |
-| `⌘Q` | Quit Bistre and gracefully stop managed backend |
-| `⌘R` / `⌘⇧R` | Reload / hard reload workspace |
-| `⌘+` / `⌘-` / `⌘0` | Zoom in / zoom out / reset zoom |
+| `⌃⌥I` | 全局呼出 / 隐藏 Bistre 主窗口（任意应用下可用） |
+| `⌘1` | 显示并前置主窗口 |
+| `⌘L` | 打开实时日志与控制台 |
+| `⌘T` | 打开已激活 `.venv` 的交互式终端（默认 Ghostty） |
+| `⌘,` | 打开偏好设置 |
+| `⌘W` | 隐藏当前窗口（后端与画布保持常驻） |
+| `⌘Q` | 退出 Bistre 并优雅停止托管的后端进程 |
+| `⌘R` / `⌘⇧R` | 刷新 / 强制刷新工作台 |
+| `⌘+` / `⌘-` / `⌘0` | 放大 / 缩小 / 恢复默认页面缩放 |
 
 ---
 
-## Project Structure
+## 目录结构
 
 ```text
 Bistre/
-├── Package.swift                  # SwiftPM manifest
+├── Package.swift                  # SwiftPM 工程定义
 ├── LICENSE                        # MIT License
-├── README.md                      # English README
-├── README.zh-CN.md                # Chinese README
+├── README.md                      # 项目说明（默认中文）
+├── README.en.md                   # English README
 ├── docs/
-│   ├── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
-│   └── ARCHITECTURE.zh-CN.md      # Architecture & engineering guidelines (ZH)
+│   ├── ARCHITECTURE.zh-CN.md      # 架构设计、模块边界与演进规范（中文）
+│   └── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
 ├── Resources/
-│   ├── Info.plist                 # macOS bundle metadata (dev.bistre.app)
-│   └── AppIcon.icns               # Original light cotton-paper & bistre ink icon
+│   ├── Info.plist                 # macOS 应用元数据 (dev.bistre.app)
+│   └── AppIcon.icns               # 原创浅底棉纸水墨高清图标
 ├── Scripts/
-│   └── bundle.sh                  # Release build, bundle & codesign script
+│   └── bundle.sh                  # 编译、打包与签名脚本
 └── Sources/Bistre/
-    ├── App/                       # Entry point, AppDelegate & AppCoordinator
-    ├── Core/                      # Process group manager, health probe, log buffer, system events, config
-    ├── Web/                       # WKWebView window, JS bridge, loading & diagnostic pages
-    └── UI/                        # Menu bar, console, preferences, terminal launcher
+    ├── App/                       # 入口、系统代理与全局协调器
+    ├── Core/                      # 进程托管、InvokeAI 更新器、健康探针、系统诊断/防休眠/内存监控、日志缓冲、双语、配置
+    ├── Web/                       # WKWebView 主窗口、双层启动遮罩、JS 桥接、加载/诊断页
+    └── UI/                        # 菜单栏、非激活日志控制台与偏好设置浮窗、终端启动器
 ```
 
-For module boundaries, state machine diagrams, JS bridge contracts, and upgrade compatibility strategies, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+详细模块职责边界、状态机、JS Bridge 协议与跨版本兼容约定请参见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)（[English](docs/ARCHITECTURE.md)）。

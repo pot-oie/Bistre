@@ -1,0 +1,98 @@
+# Bistre — Native macOS Client for InvokeAI
+
+[简体中文](README.md) | [English](README.en.md)
+
+> **An unofficial, lightweight native macOS desktop client for [InvokeAI](https://github.com/invoke-ai/InvokeAI).**
+> Built with pure SwiftPM + AppKit + `WKWebView` (~440 KB native binary, zero Electron/Node overhead).
+
+*Disclaimer: Bistre is an independent, community-made macOS wrapper built to solve personal workflow needs and shared openly. It is not affiliated with, endorsed by, or officially supported by InvokeAI. Please report desktop client issues in this repository rather than official InvokeAI channels.*
+
+---
+
+## Features
+
+- **True Single-Process Native macOS Feel**: Main window, Dock presence, `⌘Tab` switching, standard macOS menu bar, fullscreen support, persisted page zoom (`⌘+`/`⌘-`/`⌘0`), and window frame/fullscreen state persistence all belong to one native app. Closing the main window (`⌘W`) hides it without destroying the canvas state—clicking the Dock icon restores your workspace in **0 ms**.
+- **Adaptive Theme Titlebar & Flicker-Free Overlay Splash**: Automatically observes InvokeAI theme switches (such as Mocha / Dark / Light), syncing the native window background and light/dark appearance in real time. Startup runs as a layered overlay splash that probes React SPA mount & paint readiness (`requestAnimationFrame`) before cross-dissolving smoothly into the workspace.
+- **POSIX Process Group Management, Smart Sleep & Safe Shutdown**:
+  - Launches local `invokeai-web` in an isolated POSIX process group (`setpgid` / `killpg`), cleanly reclaiming Python/MPS worker processes on exit.
+  - **Smart Caffeinate**: Automatically holds an `IOPMAssertion` to prevent Mac sleep while generation jobs are active, and releases it immediately once the queue becomes idle.
+  - **Smart Quit Protection**: Queries `/api/v1/queue/default/status` before quitting—only prompts when generation/queued tasks are active, and exits immediately when idle.
+  - **External Process Boundary**: If attached to an externally started InvokeAI server, prompts whether to keep it running or stop it on quit.
+- **Diagnostics, Resource Telemetry & Terminal Workflow**:
+  - **Menu Bar & 6-State Signal Dot**: Minimalist 18×18pt vector viewfinder icon with a 6-state signal dot (stopped, starting/stopping, idle, generating, completed unread, error), native **segmented memory bar view** (tracking managed & external backend process-tree CPU + Metal/MPS unified memory via `ri_phys_footprint`, session peak, total system usage, and Apple Silicon memory pressure), one-click **Copy Latest Image**, and copyable **LAN Access URL** (when `0.0.0.0` sharing is enabled for iPad/mobile), with lower-frequency folder & update actions neatly tucked under a **Tools & Updates** submenu.
+  - **Built-in InvokeAI Installer, Updater & Mirror Acceleration**:
+    - **One-Click Fresh Install**: If no local InvokeAI is detected on first launch, the onboarding page lets you optionally pick PyPI/HF mirrors and install a standard Python 3.12 `.venv` InvokeAI environment from scratch (prefers `uv`, falls back to `pip`)—or connect an existing folder with zero vendor lock-in.
+    - **Rate-Limit-Free Version Check**: Queries the configured PyPI mirror (PEP 503 Simple API) or official PyPI JSON API (with GitHub web redirect fallback)—completely avoiding GitHub REST API's 60/h anonymous IP limit on shared proxies.
+    - **Safe One-Click Upgrade**: Automatically checks active queue jobs, stops the backend, backs up `databases/invokeai.db`, runs `uv` (or `pip`) upgrade with live log streaming in the Console, and restarts InvokeAI on completion.
+    - **PyPI & Hugging Face Mirrors**: Configure presets (Official, Tsinghua TUNA, Aliyun, USTC, HF-Mirror, or custom URLs) on the onboarding page or in Preferences (`⌘,`); automatically injected (`PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `HF_ENDPOINT`) into `invokeai-web` (accelerating Model Manager downloads), the installer/updater, and interactive terminals.
+  - **Floating Live Log Console (`⌘L`)**: Non-activating `NSPanel` with persisted frame/position, bounded in-memory ring buffer (5,000 lines), async 10 MB log rotation in `~/Library/Logs/Bistre/` (keeping your InvokeAI folder clean), level-based syntax highlighting, keyword filtering, live RSS badge, and one-click **Copy Diagnostics Report**.
+  - **Interactive Terminal (`⌘T`)**: Launches **Ghostty** by default (also supports Terminal.app, iTerm2, and Warp) inside your InvokeAI root with `.venv` and configured mirror env vars automatically activated.
+- **System Polish**:
+  - Built-in English & Simplified Chinese UI localization with live switching.
+  - Zero-permission global hotkey **`⌃⌥I` (`Control + Option + I`)** to toggle/focus the main window from anywhere.
+  - Wake-from-sleep health self-check, pre-flight TCP port conflict detection with occupying process/PID identification (`lsof`), native `NSOpenPanel` uploads, and `blob:` canvas image export via `NSSavePanel` (with separate persisted upload/export directories).
+
+---
+
+## Requirements
+
+- macOS 14.0+ (Apple Silicon / Intel)
+- Swift 5.9+ (Xcode Command Line Tools)
+- An existing local InvokeAI installation, or install one from scratch via Bistre's onboarding page (`uv` recommended for fastest setup)
+
+---
+
+## Build & Install
+
+```bash
+./Scripts/bundle.sh
+```
+
+This compiles the release binary and installs a signed bundle at `/Applications/Bistre.app`. To persist macOS permissions (such as Launch at Login) across rebuilds using a local self-signed certificate from Keychain:
+
+```bash
+BISTRE_SIGN_IDENTITY="Bistre Local Dev" ./Scripts/bundle.sh
+```
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⌃⌥I` | Global toggle / focus Bistre window (works in any app) |
+| `⌘1` | Show and focus main window |
+| `⌘L` | Open Live Log & Console |
+| `⌘T` | Open interactive terminal with `.venv` activated (default: Ghostty) |
+| `⌘,` | Open Preferences |
+| `⌘W` | Hide current window (keeps backend & canvas alive) |
+| `⌘Q` | Quit Bistre and gracefully stop managed backend |
+| `⌘R` / `⌘⇧R` | Reload / hard reload workspace |
+| `⌘+` / `⌘-` / `⌘0` | Zoom in / zoom out / reset zoom |
+
+---
+
+## Project Structure
+
+```text
+Bistre/
+├── Package.swift                  # SwiftPM manifest
+├── LICENSE                        # MIT License
+├── README.md                      # Chinese README (default)
+├── README.en.md                   # English README
+├── docs/
+│   ├── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
+│   └── ARCHITECTURE.zh-CN.md      # Architecture & engineering guidelines (ZH)
+├── Resources/
+│   ├── Info.plist                 # macOS bundle metadata (dev.bistre.app)
+│   └── AppIcon.icns               # Original light cotton-paper & bistre ink icon
+├── Scripts/
+│   └── bundle.sh                  # Release build, bundle & codesign script
+└── Sources/Bistre/
+    ├── App/                       # Entry point, AppDelegate & AppCoordinator
+    ├── Core/                      # Process group manager, InvokeAI updater, health probe, diagnostics/power/metrics, log buffer, L10n, config
+    ├── Web/                       # WKWebView window, overlay splash, JS bridge, loading & diagnostic pages
+    └── UI/                        # Menu bar, non-activating console & preferences panels, terminal launcher
+```
+
+For module boundaries, state machine diagrams, JS bridge contracts, and upgrade compatibility strategies, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

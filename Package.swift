@@ -17,7 +17,8 @@ let package = Package(
                 .linkedFramework("Cocoa"),
                 .linkedFramework("WebKit"),
                 .linkedFramework("ServiceManagement"),
-                .linkedFramework("Carbon")
+                .linkedFramework("Carbon"),
+                .linkedFramework("IOKit")
             ]
         )
     ]

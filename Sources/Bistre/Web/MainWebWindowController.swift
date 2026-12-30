@@ -33,13 +33,18 @@ final class InvokeWebView: WKWebView {
 final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     private let containerView = NSView()
     let webView: InvokeWebView
+    private var splashContainer: NSView?
     private var splashWebView: WKWebView?
     let bridge = WebViewBridge()
 
     private var hasLoadedApp = false
     private var awaitingReveal = false
+    private var revealGeneration: UInt64 = 0
     private var highestStartProgress: Int = 14
     private var currentZoom: CGFloat = CGFloat(ConfigStore.shared.webPageZoom)
+    private var appliedThemeHex: String = ConfigStore.shared.savedThemeHex
+    private var appliedThemeIsDark: Bool = ConfigStore.shared.savedThemeIsDark
+    private var didApplyInitialFullScreen = false
 
     var onWindowDidBecomeKey: (() -> Void)?
     var onZoomChanged: ((Int) -> Void)?
@@ -63,6 +68,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         webView.isInspectable = ConfigStore.shared.webInspectorEnabled
         webView.pageZoom = CGFloat(ConfigStore.shared.webPageZoom)
         webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.wantsLayer = true
         self.webView = webView
 
         containerView.wantsLayer = true
@@ -89,12 +95,20 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         window.collectionBehavior = [.fullScreenPrimary]
         window.contentView = containerView
 
-        if !window.setFrameUsingName("BistreMainWindow") {
+        if let savedFrameStr = ConfigStore.shared.savedWindowFrame {
+            let rect = NSRectFromString(savedFrameStr)
+            if rect.width >= 960 && rect.height >= 640 && Self.isRectVisibleOnAnyScreen(rect) {
+                window.setFrame(rect, display: false)
+            } else if !window.setFrameUsingName("BistreMainWindow") {
+                window.center()
+            }
+        } else if !window.setFrameUsingName("BistreMainWindow") {
             window.center()
         }
-        window.setFrameAutosaveName("BistreMainWindow")
 
         super.init(window: window)
+        shouldCascadeWindows = false
+        window.setFrameAutosaveName("BistreMainWindow")
 
         applyTitlebarStyle()
 
@@ -105,10 +119,15 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         }
         bridge.onDidFinishNavigation = { [weak self] in
             guard let self = self else { return }
-            self.webView.pageZoom = self.currentZoom
-            if self.awaitingReveal {
-                self.revealWorkspaceFromSplash()
+            if abs(self.webView.pageZoom - self.currentZoom) > 0.001 {
+                self.webView.pageZoom = self.currentZoom
             }
+            if self.awaitingReveal {
+                self.waitForWorkspaceReady(generation: self.revealGeneration)
+            }
+        }
+        bridge.onWorkspaceReady = { [weak self] gen in
+            self?.beginSplashFadeOut(generation: gen)
         }
         webView.uiDelegate = bridge
         webView.navigationDelegate = bridge
@@ -130,10 +149,20 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func applyTheme(color: NSColor, hex: String, isDark: Bool) {
-        ConfigStore.shared.savedThemeHex = hex
-        ConfigStore.shared.savedThemeIsDark = isDark
-        window?.backgroundColor = color
-        window?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        let hexChanged = hex.caseInsensitiveCompare(appliedThemeHex) != .orderedSame
+        let modeChanged = (isDark != appliedThemeIsDark)
+        guard hexChanged || modeChanged else { return }
+
+        if hexChanged {
+            appliedThemeHex = hex
+            ConfigStore.shared.savedThemeHex = hex
+            window?.backgroundColor = color
+        }
+        if modeChanged {
+            appliedThemeIsDark = isDark
+            ConfigStore.shared.savedThemeIsDark = isDark
+            window?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        }
     }
 
     private static func colorFromHex(_ hex: String) -> NSColor {
@@ -151,12 +180,54 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Window Lifecycle (Hide instead of destroying WKWebView)
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        persistWindowState()
         sender.orderOut(nil)
         return false
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         onWindowDidBecomeKey?()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        saveNormalWindowFrameIfNeeded()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        saveNormalWindowFrameIfNeeded()
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        ConfigStore.shared.savedWindowFullScreen = true
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        ConfigStore.shared.savedWindowFullScreen = false
+        saveNormalWindowFrameIfNeeded()
+    }
+
+    func persistWindowState() {
+        guard let window = window else { return }
+        let isFull = window.styleMask.contains(.fullScreen)
+        ConfigStore.shared.savedWindowFullScreen = isFull
+        if !isFull {
+            saveNormalWindowFrameIfNeeded()
+        }
+    }
+
+    private func saveNormalWindowFrameIfNeeded() {
+        guard let window = window, !window.styleMask.contains(.fullScreen) else { return }
+        let frame = window.frame
+        guard frame.width >= 960 && frame.height >= 640 else { return }
+        ConfigStore.shared.savedWindowFrame = NSStringFromRect(frame)
+        window.saveFrame(usingName: "BistreMainWindow")
+    }
+
+    private static func isRectVisibleOnAnyScreen(_ rect: NSRect) -> Bool {
+        NSScreen.screens.contains { screen in
+            let intersection = screen.visibleFrame.intersection(rect)
+            return intersection.width >= 200 && intersection.height >= 150
+        }
     }
 
     var isFrontmostVisible: Bool {
@@ -171,6 +242,15 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+
+        if !didApplyInitialFullScreen {
+            didApplyInitialFullScreen = true
+            if ConfigStore.shared.savedWindowFullScreen && !window.styleMask.contains(.fullScreen) {
+                DispatchQueue.main.async {
+                    window.toggleFullScreen(nil)
+                }
+            }
+        }
     }
 
     func toggleVisibility() {
@@ -185,55 +265,157 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Overlay Splash Management
     private func ensureSplashOverlay() -> WKWebView {
-        if let existing = splashWebView {
-            existing.alphaValue = 1.0
+        if let existing = splashWebView, let existingContainer = splashContainer {
+            existingContainer.isHidden = false
+            existingContainer.alphaValue = 1.0
             return existing
         }
+
+        let host = NSView()
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.wantsLayer = true
+        host.alphaValue = 1.0
+
         let cfg = WKWebViewConfiguration()
         let overlay = WKWebView(frame: .zero, configuration: cfg)
         overlay.setValue(false, forKey: "drawsBackground")
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.wantsLayer = true
-        overlay.alphaValue = 1.0
 
-        containerView.addSubview(overlay, positioned: .above, relativeTo: webView)
+        host.addSubview(overlay)
+        containerView.addSubview(host, positioned: .above, relativeTo: webView)
         NSLayoutConstraint.activate([
-            overlay.topAnchor.constraint(equalTo: containerView.topAnchor),
-            overlay.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
-            overlay.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: containerView.trailingAnchor)
+            host.topAnchor.constraint(equalTo: containerView.topAnchor),
+            host.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: host.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: host.trailingAnchor)
         ])
+        splashContainer = host
         splashWebView = overlay
         return overlay
     }
 
     private func removeSplashImmediately() {
+        revealGeneration &+= 1
         awaitingReveal = false
-        splashWebView?.removeFromSuperview()
+        splashWebView?.stopLoading()
+        splashContainer?.removeFromSuperview()
         splashWebView = nil
+        splashContainer = nil
     }
 
-    private func revealWorkspaceFromSplash() {
-        guard awaitingReveal else { return }
+    /// Probes the underlying InvokeAI React SPA until the workspace DOM is mounted,
+    /// styles/fonts settle, and at least 2 animation frames have painted to the GPU surface.
+    private func waitForWorkspaceReady(generation: UInt64) {
+        guard awaitingReveal, generation == revealGeneration else { return }
+
+        let script = """
+        (function(gen) {
+            if (window.__bistreReadyProbeGen === gen) return;
+            window.__bistreReadyProbeGen = gen;
+
+            var startedAt = Date.now();
+            var stableSince = 0;
+            var done = false;
+
+            function notify() {
+                if (done) return;
+                done = true;
+                requestAnimationFrame(function() {
+                    requestAnimationFrame(function() {
+                        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.invokeNative) {
+                            window.webkit.messageHandlers.invokeNative.postMessage({
+                                action: 'workspaceReady',
+                                gen: gen
+                            });
+                        }
+                    });
+                });
+            }
+
+            function isWorkspaceMounted() {
+                var root = document.getElementById('root') || document.body;
+                if (!root || root.childElementCount === 0) return false;
+                var rect = root.getBoundingClientRect();
+                if (rect.width < 100 || rect.height < 100) return false;
+                var nodeCount = root.querySelectorAll('*').length;
+                if (nodeCount >= 40) return true;
+                // Fallback for non-standard/minimal pages that stay stable for >600ms
+                var now = Date.now();
+                if (!stableSince) stableSince = now;
+                return (now - stableSince) >= 600;
+            }
+
+            function check() {
+                if (done) return;
+                var elapsed = Date.now() - startedAt;
+                if (elapsed >= 3200) {
+                    notify();
+                    return;
+                }
+                if (isWorkspaceMounted()) {
+                    var fontsPending = document.fonts && document.fonts.status === 'loading' && elapsed < 1200;
+                    if (!fontsPending) {
+                        // Brief settle window so Emotion/Chakra styles & canvas layout finish painting
+                        setTimeout(notify, 140);
+                        return;
+                    }
+                }
+                setTimeout(check, 80);
+            }
+
+            check();
+        })(\(generation));
+        """
+
+        webView.evaluateJavaScript(script) { [weak self] _, error in
+            if error != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    self?.beginSplashFadeOut(generation: generation)
+                }
+            }
+        }
+    }
+
+    private func beginSplashFadeOut(generation: UInt64) {
+        guard awaitingReveal, generation == revealGeneration else { return }
         awaitingReveal = false
-        guard let overlay = splashWebView else { return }
+        guard let overlay = splashWebView, let host = splashContainer else { return }
 
         overlay.evaluateJavaScript(
             "if (window.__bistreSetProgress) window.__bistreSetProgress(100, null, '');",
             completionHandler: nil
         )
 
-        // Allow React SPA a brief frame to paint its themed root before cross-dissolving the splash
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
-            guard let self = self, let currentOverlay = self.splashWebView, currentOverlay === overlay else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            guard let self = self,
+                  self.revealGeneration == generation,
+                  let currentHost = self.splashContainer, currentHost === host,
+                  let currentOverlay = self.splashWebView, currentOverlay === overlay else { return }
+
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.26
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                currentOverlay.animator().alphaValue = 0.0
+                currentHost.animator().alphaValue = 0.0
             }, completionHandler: { [weak self] in
-                guard let self = self, self.splashWebView === currentOverlay else { return }
-                currentOverlay.removeFromSuperview()
-                self.splashWebView = nil
+                guard let self = self,
+                      self.splashContainer === currentHost,
+                      self.splashWebView === currentOverlay else { return }
+                // Hide immediately, then defer WKWebView teardown by a frame to avoid CALayerHost compositor flash
+                currentHost.isHidden = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    guard let self = self,
+                          self.splashContainer === currentHost,
+                          self.splashWebView === currentOverlay else { return }
+                    currentOverlay.stopLoading()
+                    currentHost.removeFromSuperview()
+                    self.splashWebView = nil
+                    self.splashContainer = nil
+                }
             })
         }
     }
@@ -245,6 +427,27 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         highestStartProgress = 14
         let overlay = ensureSplashOverlay()
         overlay.loadHTMLString(LoadingPageHTML.startingHTML(stageText: status), baseURL: nil)
+    }
+
+    func showInstallProgressPage(
+        title: String,
+        targetPath: String,
+        mirrorLabel: String,
+        isResumingVenv: Bool = false
+    ) {
+        hasLoadedApp = false
+        awaitingReveal = false
+        highestStartProgress = isResumingVenv ? 28 : 12
+        let overlay = ensureSplashOverlay()
+        overlay.loadHTMLString(
+            LoadingPageHTML.installProgressHTML(
+                title: title,
+                targetPath: targetPath,
+                mirrorLabel: mirrorLabel,
+                isResumingVenv: isResumingVenv
+            ),
+            baseURL: nil
+        )
     }
 
     func updateStartingProgress(percent: Int, stageText: String?, rawLog: String) {
@@ -264,11 +467,21 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    func showErrorPage(title: String, detail: String, showPreferencesButton: Bool = false) {
+    func showErrorPage(
+        title: String,
+        detail: String,
+        showPreferencesButton: Bool = false,
+        showResumeInstallButton: Bool = false
+    ) {
         hasLoadedApp = false
         removeSplashImmediately()
         webView.loadHTMLString(
-            LoadingPageHTML.errorHTML(title: title, detail: detail, showPreferencesButton: showPreferencesButton),
+            LoadingPageHTML.errorHTML(
+                title: title,
+                detail: detail,
+                showPreferencesButton: showPreferencesButton,
+                showResumeInstallButton: showResumeInstallButton
+            ),
             baseURL: nil
         )
     }
@@ -284,19 +497,23 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         hasLoadedApp = true
-        webView.pageZoom = currentZoom
+        if abs(webView.pageZoom - currentZoom) > 0.001 {
+            webView.pageZoom = currentZoom
+        }
 
         if splashWebView != nil {
+            revealGeneration &+= 1
+            let gen = revealGeneration
             awaitingReveal = true
             updateStartingProgress(
                 percent: 96,
                 stageText: L10n.t("画布就绪，正在进入…", "Canvas ready, entering workspace…"),
                 rawLog: ""
             )
-            // Safety fallback in case didFinish takes unexpectedly long
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                if self?.awaitingReveal == true {
-                    self?.revealWorkspaceFromSplash()
+            // Safety fallback in case didFinish / SPA readiness takes unexpectedly long
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+                if self?.revealGeneration == gen && self?.awaitingReveal == true {
+                    self?.beginSplashFadeOut(generation: gen)
                 }
             }
         }

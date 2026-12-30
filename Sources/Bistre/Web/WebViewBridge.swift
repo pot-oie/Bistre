@@ -8,7 +8,13 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
     var onRequestOpenConsole: (() -> Void)?
     var onRequestOpenPreferences: (() -> Void)?
     var onRequestPickRootDir: (() -> Void)?
+    var onRequestInstallInvokeAI: ((String?, String?) -> Void)?
+    var onRequestSetMirrors: ((String?, String?) -> Void)?
+    var onRequestSetLanguage: ((String) -> Void)?
+    var onRequestCancelInstall: (() -> Void)?
+    var onRequestResumeInstall: (() -> Void)?
     var onDidFinishNavigation: (() -> Void)?
+    var onWorkspaceReady: ((UInt64) -> Void)?
     var onThemeChanged: ((NSColor, String, Bool) -> Void)?
     weak var hostWindow: NSWindow?
 
@@ -164,6 +170,22 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
             onRequestOpenPreferences?()
         case "pickRootDir":
             onRequestPickRootDir?()
+        case "setMirrors":
+            onRequestSetMirrors?(body["pypi"] as? String, body["hf"] as? String)
+        case "setLanguage":
+            if let lang = body["lang"] as? String {
+                onRequestSetLanguage?(lang)
+            }
+        case "installInvokeAI":
+            onRequestInstallInvokeAI?(body["pypi"] as? String, body["hf"] as? String)
+        case "cancelInstall":
+            onRequestCancelInstall?()
+        case "resumeInstall":
+            onRequestResumeInstall?()
+        case "workspaceReady":
+            if let genNum = body["gen"] as? NSNumber {
+                onWorkspaceReady?(genNum.uint64Value)
+            }
         case "themeChanged":
             guard let r = body["r"] as? Double,
                   let g = body["g"] as? Double,
@@ -186,9 +208,14 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
         let savePanel = NSSavePanel()
         savePanel.nameFieldStringValue = suggestedFilename
         savePanel.canCreateDirectories = true
+        if let dir = ConfigStore.shared.lastExportDirectory,
+           FileManager.default.fileExists(atPath: dir) {
+            savePanel.directoryURL = URL(fileURLWithPath: dir, isDirectory: true)
+        }
 
         let completion: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let destURL = savePanel.url else { return }
+            ConfigStore.shared.lastExportDirectory = destURL.deletingLastPathComponent().path
             try? data.write(to: destURL, options: .atomic)
         }
 
@@ -210,9 +237,18 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
         openPanel.canChooseFiles = true
         openPanel.canChooseDirectories = parameters.allowsDirectories
         openPanel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        if let dir = ConfigStore.shared.lastUploadDirectory,
+           FileManager.default.fileExists(atPath: dir) {
+            openPanel.directoryURL = URL(fileURLWithPath: dir, isDirectory: true)
+        }
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            completionHandler(response == .OK ? openPanel.urls : nil)
+            if response == .OK, let first = openPanel.urls.first {
+                ConfigStore.shared.lastUploadDirectory = first.deletingLastPathComponent().path
+                completionHandler(openPanel.urls)
+            } else {
+                completionHandler(nil)
+            }
         }
 
         if let win = hostWindow {
@@ -360,9 +396,18 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
         let savePanel = NSSavePanel()
         savePanel.nameFieldStringValue = suggestedFilename
         savePanel.canCreateDirectories = true
+        if let dir = ConfigStore.shared.lastExportDirectory,
+           FileManager.default.fileExists(atPath: dir) {
+            savePanel.directoryURL = URL(fileURLWithPath: dir, isDirectory: true)
+        }
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            completionHandler(response == .OK ? savePanel.url : nil)
+            if response == .OK, let url = savePanel.url {
+                ConfigStore.shared.lastExportDirectory = url.deletingLastPathComponent().path
+                completionHandler(url)
+            } else {
+                completionHandler(nil)
+            }
         }
 
         if let win = hostWindow {

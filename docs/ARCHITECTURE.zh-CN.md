@@ -20,29 +20,31 @@
 ```mermaid
 flowchart TB
     subgraph UI["UI 层 (Sources/Bistre/UI)"]
-        StatusBar["StatusBarController\n矢量状态图标 · 纯文字菜单"]
-        Console["ConsoleWindowController\n实时日志 · 级别高亮 · 关键字过滤"]
-        Prefs["PreferencesWindowController\n路径实时校验 · 偏好配置"]
+        StatusBar["StatusBarController\n6 态矢量图标 · 内存/局域网 · 最近出图"]
+        Console["ConsoleWindowController\n非激活浮窗 · 实时日志 · 诊断报告"]
+        Prefs["PreferencesWindowController\n非激活浮窗 · 路径校验 · 偏好配置"]
         Term["TerminalLauncher\nGhostty / Terminal / iTerm2 / Warp"]
     end
 
     subgraph Web["Web 层 (Sources/Bistre/Web)"]
-        MainWin["MainWebWindowController\nInvokeWebView · 隐藏常驻 · 紧凑顶栏"]
-        Bridge["WebViewBridge\nblob 导出 · 主题同步 · 文件上传 · 外链分流"]
-        Loading["LoadingPageHTML\n启动骨架页 · 端口冲突/异常诊断页"]
+        MainWin["MainWebWindowController\nInvokeWebView · 双层遮罩 · SPA 就绪探测"]
+        Bridge["WebViewBridge\nblob 导出 · 主题同步 · 就绪信号 · 上传"]
+        Loading["LoadingPageHTML\n4 阶段启动页 · 引导页 · 诊断页"]
     end
 
     subgraph App["App 协调层 (Sources/Bistre/App)"]
         Delegate["AppDelegate\nNSApplication 生命周期入口"]
-        Coord["AppCoordinator\n单一状态源 · 事件路由 · 退出决策"]
+        Coord["AppCoordinator\n单一状态源 · 防休眠 · 事件路由 · 退出决策"]
     end
 
     subgraph Core["Core 核心层 (Sources/Bistre/Core)"]
-        Proc["BackendProcessManager\nPOSIX 进程组托管 (setpgid/killpg)"]
+        Proc["BackendProcessManager\nPOSIX 进程组托管 · 局域网绑定 · 镜像注入"]
+        Updater["InvokeUpdater\nPyPI/镜像版本检测 · DB 备份 · uv/pip 升级"]
         Health["HealthMonitor\n双级健康探针 · TCP 端口探测 · 队列查询"]
+        Diag["SystemDiagnostics\nIOPMAssertion · RSS/内存压力 · 最新出图 · lsof · 更新检查"]
         SysEv["SystemEventMonitor\n休眠唤醒监听 · Carbon 全局热键"]
         Log["LogRingBuffer\n有界环形缓冲 · 10MB 异步落盘轮转"]
-        Cfg["ConfigStore\nUserDefaults 配置持久化"]
+        Cfg["ConfigStore & L10n\nUserDefaults · 镜像预设 · 中英双语热切换"]
     end
 
     Backend["本地 invokeai-web (Python 3.12)"]
@@ -50,12 +52,13 @@ flowchart TB
     Delegate --> Coord
     Coord --> StatusBar & Console & Prefs & Term
     Coord --> MainWin
-    Coord --> Proc & Health & SysEv & Log
+    Coord --> Proc & Updater & Health & Diag & SysEv & Log
     MainWin --> Bridge & Loading
     Console --> Log
     Prefs --> Cfg
     Proc -->|"POSIX Process Group"| Backend
     Proc -->|"stdout/stderr Pipe"| Log
+    Updater -->|"uv/pip stdout/stderr"| Log
     Health -->|"HTTP / TCP"| Backend
     MainWin <-->|"HTTP / WebSocket"| Backend
 ```
@@ -70,18 +73,22 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `App/` | `AppDelegate.swift` | 承接 macOS 系统生命周期回调并转发给 `AppCoordinator` | 禁止包含任何业务逻辑或 UI 构建 |
 | `App/` | `AppCoordinator.swift` | 维护唯一 `ServiceState`、串联模块回调、构建主菜单/Dock 菜单、处理启动/休眠/退出流程 | 禁止直接操作底层 `Process`、`URLSession` 或 `WKWebView` 内部配置 |
-| `Core/` | `ConfigStore.swift` | 所有持久化键定义、默认值、衍生路径与 URL 计算 | 禁止依赖 UI 层 |
-| `Core/` | `BackendProcessManager.swift` | 进程组拉起、环境变量注入、`Pipe` 采集、同步优雅停止 (`SIGTERM` → `SIGKILL`) | 禁止持有窗口或弹 `NSAlert` |
+| `Core/` | `ConfigStore.swift` | 所有持久化键定义、默认值、PyPI/HF 镜像预设与环境变量构造、衍生路径与 URL 计算 | 禁止依赖 UI 层 |
+| `Core/` | `BackendProcessManager.swift` | 进程组拉起、镜像与运行环境变量注入、`Pipe` 采集、同步优雅停止 (`SIGTERM` → `SIGKILL`) | 禁止持有窗口或弹 `NSAlert` |
+| `Core/` | `InvokeUpdater.swift` | 从零安装 InvokeAI（`uv`/`pip`）、免 GitHub API 限流的版本检测（镜像 Simple API / PyPI JSON / GitHub 网页重定向）、升级前 `invokeai.db` 备份、实时日志串流升级 | 禁止直接弹窗或操作 UI 窗口 |
 | `Core/` | `HealthMonitor.swift` | 所有本地 HTTP/TCP 探测（健康检查、端口占用检测、队列状态查询） | 禁止直接操作进程启停 |
-| `Core/` | `LogRingBuffer.swift` | 线程安全环形缓存（上限 5,000 行）、异步文件落盘与轮转、订阅者分发 | 禁止在主线程执行磁盘写入 |
+| `Core/` | `LogRingBuffer.swift` | 线程安全环形缓存（上限 5,000 行）、异步落盘至 `~/Library/Logs/Bistre/invokeai.log` 与 10 MB 轮转、订阅者分发 | 禁止在主线程执行磁盘写入 |
 | `Core/` | `SystemEventMonitor.swift` | `NSWorkspace.didWakeNotification` 与 Carbon 全局热键（`⌃⌥I`）注册/注销 | 禁止直接操作窗口显隐 |
-| `Web/` | `MainWebWindowController.swift` | `InvokeWebView` 子类（右键菜单精简）、主窗口生命周期（关闭仅 `orderOut`）、顶栏样式与主题色应用 | 禁止管理后端进程 |
-| `Web/` | `WebViewBridge.swift` | `WKUIDelegate`、`WKNavigationDelegate`、`WKDownloadDelegate`、`WKScriptMessageHandler` 与注入脚本 | 禁止依赖 InvokeAI 私有 React/CSS 类名 |
+| `Core/` | `SystemDiagnostics.swift` | `IOPMAssertion` 防休眠、进程树 `ri_phys_footprint`（含 CPU + Metal/MPS）与峰值追踪、Mach `host_statistics64` 系统内存与压力、最新出图发现/剪贴板、局域网 IP 与 `lsof` 端口占用溯源、诊断报告构建、GitHub Releases 更新检查 | 禁止直接操作 UI 控件 |
+| `Core/` | `L10n.swift` | 中英文双语解析与热切换 | 禁止依赖 UI 控制器 |
+| `Web/` | `MainWebWindowController.swift` | `InvokeWebView` 右键菜单精简、双层启动遮罩与 SPA 渲染就绪探测、主窗口隐藏常驻、窗口尺寸与全屏状态记忆、缩放记忆与去重主题应用 | 禁止管理后端进程 |
+| `Web/` | `WebViewBridge.swift` | `WKUIDelegate`、`WKNavigationDelegate`、`WKDownloadDelegate`、`WKScriptMessageHandler`、注入脚本与上传/导出目录独立记忆 | 禁止依赖 InvokeAI 私有 React/CSS 类名 |
 | `Web/` | `LoadingPageHTML.swift` | 无外部依赖的内联 HTML 模板（启动页、错误/端口冲突页） | 禁止硬编码与用户主题冲突的固定背景色 |
-| `UI/` | `StatusBarController.swift` | 矢量状态图标绘制、纯文字下拉菜单、状态文案同步 | 禁止在菜单项中混入冗余图标或 emoji |
-| `UI/` | `ConsoleWindowController.swift` | 订阅 `LogRingBuffer`、按日志级别着色、关键字实时过滤 | 禁止保存全量无界日志副本 |
-| `UI/` | `PreferencesWindowController.swift` | 偏好表单展示、根目录可执行文件实时校验、保存并通知重启需求 | 禁止直接重启后端进程（应通过 `onSettingsChanged` 交由协调器） |
-| `UI/` | `TerminalLauncher.swift` | 根据用户偏好拉起 Ghostty / Terminal / iTerm2 / Warp 并激活 `.venv` | 禁止阻塞主线程 |
+| `UI/` | `NonactivatingPanel.swift` | 通用 `.nonactivatingPanel` 浮窗基类，确保辅助窗口不抢占/唤起后台主窗口 | 禁止包含业务逻辑 |
+| `UI/` | `StatusBarController.swift` | 6 态矢量状态图标绘制、原生分段内存进度条视图（`menuWillOpen` 按需采样）、精简高频一级菜单与「工具与更新」二级菜单 | 禁止在菜单项中混入冗余图标或 emoji |
+| `UI/` | `ConsoleWindowController.swift` | 订阅 `LogRingBuffer`、浮窗位置/尺寸记忆、按日志级别着色、关键字实时过滤、实时内存摘要与一键复制诊断报告 | 禁止保存全量无界日志副本 |
+| `UI/` | `PreferencesWindowController.swift` | 3 页签原生偏好浮窗（通用 / 引擎与网络 / 高级）、根目录可执行文件实时校验、PyPI/HF 镜像配置、保存并通知重启需求 | 禁止直接重启后端进程（应通过 `onSettingsChanged` 交由协调器） |
+| `UI/` | `TerminalLauncher.swift` | 根据用户偏好拉起 Ghostty / Terminal / iTerm2 / Warp，激活 `.venv` 并导出镜像环境变量 | 禁止阻塞主线程 |
 
 ---
 
@@ -114,19 +121,40 @@ stateDiagram-v2
 | :--- | :--- | :--- |
 | `restart` | 无 | 诊断页触发重启后端服务 |
 | `openConsole` | 无 | 诊断页打开实时日志控制台 |
-| `openPrefs` | 无 | 端口冲突/异常页直接打开偏好设置 |
-| `themeChanged` | `r`, `g`, `b` (0..1), `hex`, `isDark` | 实时同步前端主题底色到原生窗口与标题栏 |
+| `openPrefs` | 无 | 端口冲突/异常页或引导页直接打开偏好设置 |
+| `pickRootDir` | 无 | 首次启动引导页打开目录选择器 |
+| `setMirrors` | `pypi`, `hf` | 持久化引导页选择的可选 PyPI / HF 镜像预设 |
+| `setLanguage` | `lang` | 在引导页直接实时切换中英文界面语言 |
+| `installInvokeAI` | `pypi`, `hf` | 保存镜像配置、选择目标目录并展示实时进度卡从零安装 InvokeAI（支持断点续装） |
+| `cancelInstall` | 无 | 优雅取消当前安装/更新进程，同时保留本地已下载包缓存 |
+| `resumeInstall` | 无 | 复用已有 `.venv` 与本地包缓存继续未完成的 InvokeAI 安装 |
+| `workspaceReady` | `gen` | 通知原生 React 工作台已挂载且经双帧 `requestAnimationFrame` 绘制完成，触发启动遮罩交叉淡出 |
+| `themeChanged` | `r`, `g`, `b` (0..1), `hex`, `isDark` | 实时同步前端主题底色到原生窗口与标题栏（原生侧严格去重） |
 | `saveBlob` | `filename`, `base64` | 将前端 `blob:` 导出数据转交原生 `NSSavePanel` 保存 |
 
-### 5.2 进程组回收与外部进程边界
+### 5.2 队列状态、智能防休眠与静默信号
+- `ServiceState` 仅描述后端进程健康状态；生图任务进度由 `QueueActivityState`（`idle`、`busy(inProgress, pending)`、`completedUnread(count)`）独立追踪。
+- 当 `QueueActivityState` 为 `.busy` 且开启防休眠保护时，`PowerAssertionManager` 自动持有 `kIOPMAssertionTypePreventUserIdleSystemSleep`，队列清空或退出时自动释放。
+- 菜单栏 18×18pt 信号点对应 6 种状态：已停止（42% 线框无点）、启停中（琥珀呼吸）、运行空闲（苹果绿常亮）、生图中（天蓝呼吸）、后台完成待查看（Bistre 焦糖金常亮）、错误/端口冲突（珊瑚红常亮）。
+- 仅当主窗口未处于前台时才设置 Dock 静默数字角标（`NSApp.dockTile.badgeLabel`），严禁调用 `requestUserAttention` 弹跳图标，窗口重新激活后自动清零。
+
+### 5.3 独立非激活辅助浮窗
+- `PreferencesWindowController` 与 `ConsoleWindowController` 均基于 `NonactivatingPanel`（`.nonactivatingPanel` + `orderFrontRegardless()`），从菜单栏呼出或关闭时不会将后台主窗口误带到前台。
+
+### 5.4 进程组回收与外部进程边界
 - 启动 `invokeai-web` 后立即调用 `setpgid(childPid, childPid)` 创建独立进程组；停止时通过 `killpg(pgid, SIGTERM)` 回收整个进程树（防止 PyTorch/MPS worker 泄漏），超时 5 秒后 `killpg(pgid, SIGKILL)` 兜底。
 - 应用退出（`⌘Q`）时：
   - 若处于 `running`（本应用托管），自动清理托管进程组；
   - 若处于 `externalAttached`（外部手动启动），弹窗让用户选择「仅退出桌面端」或「退出并停止外部服务」。
 
-### 5.3 右键菜单精简原则
+### 5.5 右键菜单精简原则
 - 严禁通过 JS 全局屏蔽 `contextmenu` 事件（会破坏 InvokeAI 画布自身的自定义右键菜单）。
 - 必须通过 `InvokeWebView.willOpenMenu(_:with:)` 在 AppKit 层按 `WKMenuItemIdentifier` 精准剔除浏览器项（Reload、GoBack、GoForward 等），保留文本编辑与调试模式下的“检查元素”。
+
+### 5.6 镜像源注入与免限流 InvokeAI 升级
+- `ConfigStore.mirrorEnvironmentVariables()` 作为单一真源统一生成 `PIP_INDEX_URL`、`UV_INDEX_URL`、`UV_DEFAULT_INDEX` 与 `HF_ENDPOINT`，由 `BackendProcessManager`、`InvokeUpdater` 与 `TerminalLauncher` 共享复用。
+- `InvokeUpdater` 严禁依赖 `api.github.com`（规避共享代理出口 IP 60 次/小时的匿名限流）：若用户配置了 PyPI 镜像则直查镜像 PEP 503 Simple API，否则查 `pypi.org/pypi/invokeai/json`，并以 `github.com/.../releases/latest` 的 `HEAD` 重定向作为兜底。
+- 执行 `uv pip install --upgrade invokeai`（无 `uv` 时回退 `python -m pip`）前，自动将 `databases/invokeai.db` 备份为带旧版本号与时间戳的 `.bak` 文件。
 
 ---
 

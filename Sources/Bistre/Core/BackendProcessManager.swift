@@ -53,9 +53,12 @@ final class BackendProcessManager {
         env["NO_COLOR"] = "1"
         env["FORCE_COLOR"] = "0"
         env["TERM"] = "dumb"
-        env["INVOKEAI_HOST"] = config.host
+        env["INVOKEAI_HOST"] = config.bindHost
         env["INVOKEAI_PORT"] = String(config.port)
         env["PATH"] = "\(config.venvPath)/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        for (k, v) in config.mirrorEnvironmentVariables() {
+            env[k] = v
+        }
         proc.environment = env
 
         let pipe = Pipe()
@@ -88,7 +91,8 @@ final class BackendProcessManager {
             }
         }
 
-        logBuffer.appendSystem("正在启动 invokeai-web (--root \(config.invokeRoot), port \(config.port))…")
+        let hostNote = config.allowLANAccess ? "host 0.0.0.0 (LAN)" : "host \(config.host)"
+        logBuffer.appendSystem("正在启动 invokeai-web (--root \(config.invokeRoot), \(hostNote), port \(config.port))…")
         try proc.run()
 
         // Put child into its own POSIX process group so killpg terminates all PyTorch/multiprocessing workers

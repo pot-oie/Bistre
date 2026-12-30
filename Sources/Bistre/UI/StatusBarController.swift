@@ -1,16 +1,23 @@
 import Cocoa
 
-final class StatusBarController {
+final class StatusBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let statusMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let resourceMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let memoryView = MemoryStatusMenuView(frame: NSRect(x: 0, y: 0, width: 276, height: 50))
+    private let lanURLMenuItem = NSMenuItem(title: "", action: #selector(handleCopyLAN), keyEquivalent: "")
     private let toggleMenuItem = NSMenuItem(title: "", action: #selector(handleToggle), keyEquivalent: "")
 
     private var serviceState: ServiceState = .idle
     private var queueState: QueueActivityState = .idle
+    private var lastSnapshot: ResourceSnapshot?
+    private var lastLANURL: String?
 
     // Lightweight low-frequency breathing timer (only runs during starting/stopping/busy)
     private var pulseTimer: Timer?
     private var pulsePhase: Double = 0.0
+
+    var onMenuWillOpen: (() -> Void)?
 
     var onOpenMainWindow: (() -> Void)?
     var onOpenInBrowser: (() -> Void)?
@@ -20,11 +27,16 @@ final class StatusBarController {
     var onRestartService: (() -> Void)?
     var onOpenRootDir: (() -> Void)?
     var onOpenOutputsDir: (() -> Void)?
+    var onCopyLatestOutput: (() -> Void)?
+    var onCopyLANURL: (() -> Void)?
     var onOpenPreferences: (() -> Void)?
+    var onCheckInvokeUpdates: (() -> Void)?
+    var onCheckUpdates: (() -> Void)?
     var onQuit: (() -> Void)?
 
-    init() {
+    override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        super.init()
         setupButton()
         rebuildMenu()
     }
@@ -43,31 +55,54 @@ final class StatusBarController {
 
     func rebuildMenu() {
         let menu = NSMenu()
+        menu.delegate = self
 
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
+
+        resourceMenuItem.view = memoryView
+        resourceMenuItem.isHidden = true
+        menu.addItem(resourceMenuItem)
+
+        lanURLMenuItem.target = self
+        lanURLMenuItem.isHidden = true
+        menu.addItem(lanURLMenuItem)
+
         menu.addItem(.separator())
 
         menu.addItem(makeItem(L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain), key: "1"))
-        menu.addItem(makeItem(L10n.t("在默认浏览器中打开", "Open in Default Browser"), action: #selector(handleOpenBrowser), key: ""))
         menu.addItem(makeItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(handleOpenConsole), key: "l"))
         menu.addItem(makeItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(handleOpenTerminal), key: "t"))
         menu.addItem(.separator())
 
+        menu.addItem(makeItem(L10n.t("复制最新出图", "Copy Latest Image"), action: #selector(handleCopyLatestOutput), key: ""))
         toggleMenuItem.target = self
         menu.addItem(toggleMenuItem)
         menu.addItem(makeItem(L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart), key: ""))
         menu.addItem(.separator())
 
-        menu.addItem(makeItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(handleOpenRoot), key: ""))
-        menu.addItem(makeItem(L10n.t("打开输出目录", "Open Outputs Folder"), action: #selector(handleOpenOutputs), key: ""))
-        menu.addItem(makeItem(L10n.t("偏好设置…", "Settings…"), action: #selector(handleOpenPrefs), key: ","))
-        menu.addItem(.separator())
+        // Collapsible submenu for lower-frequency utilities & update checks
+        let toolsItem = NSMenuItem(title: L10n.t("工具与更新", "Tools & Updates"), action: nil, keyEquivalent: "")
+        let toolsMenu = NSMenu(title: toolsItem.title)
+        toolsMenu.addItem(makeItem(L10n.t("打开输出目录", "Open Outputs Folder"), action: #selector(handleOpenOutputs), key: ""))
+        toolsMenu.addItem(makeItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(handleOpenRoot), key: ""))
+        toolsMenu.addItem(makeItem(L10n.t("在默认浏览器中打开", "Open in Default Browser"), action: #selector(handleOpenBrowser), key: ""))
+        toolsMenu.addItem(.separator())
+        toolsMenu.addItem(makeItem(L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…"), action: #selector(handleCheckInvokeUpdates), key: ""))
+        toolsMenu.addItem(makeItem(L10n.t("检查 Bistre 更新…", "Check Bistre Updates…"), action: #selector(handleCheckUpdates), key: ""))
+        toolsItem.submenu = toolsMenu
+        menu.addItem(toolsItem)
 
+        menu.addItem(makeItem(L10n.t("偏好设置…", "Settings…"), action: #selector(handleOpenPrefs), key: ","))
         menu.addItem(makeItem(L10n.t("退出 Bistre", "Quit Bistre"), action: #selector(handleQuit), key: "q"))
 
         statusItem.menu = menu
         updateState(service: serviceState, queue: queueState)
+        updateMetrics(snapshot: lastSnapshot, lanURL: lastLANURL)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        onMenuWillOpen?()
     }
 
     private func makeItem(_ title: String, action: Selector, key: String) -> NSMenuItem {
@@ -98,6 +133,25 @@ final class StatusBarController {
 
         updateBreathingTimer()
         renderIcon(dotAlpha: 1.0)
+    }
+
+    func updateMetrics(snapshot: ResourceSnapshot?, lanURL: String?) {
+        self.lastSnapshot = snapshot
+        self.lastLANURL = lanURL
+
+        if let snap = snapshot, snap.totalPhysicalBytes > 0 {
+            memoryView.update(snapshot: snap)
+            resourceMenuItem.isHidden = false
+        } else {
+            resourceMenuItem.isHidden = true
+        }
+
+        if let lan = lanURL, serviceState.isHealthy {
+            lanURLMenuItem.title = L10n.t("局域网：\(lan)（点击复制）", "LAN: \(lan) (Copy)")
+            lanURLMenuItem.isHidden = false
+        } else {
+            lanURLMenuItem.isHidden = true
+        }
     }
 
     private func statusSummary(service: ServiceState, queue: QueueActivityState) -> String {
@@ -217,6 +271,203 @@ final class StatusBarController {
     @objc private func handleRestart() { onRestartService?() }
     @objc private func handleOpenRoot() { onOpenRootDir?() }
     @objc private func handleOpenOutputs() { onOpenOutputsDir?() }
+    @objc private func handleCopyLatestOutput() { onCopyLatestOutput?() }
+    @objc private func handleCopyLAN() { onCopyLANURL?() }
     @objc private func handleOpenPrefs() { onOpenPreferences?() }
+    @objc private func handleCheckInvokeUpdates() { onCheckInvokeUpdates?() }
+    @objc private func handleCheckUpdates() { onCheckUpdates?() }
     @objc private func handleQuit() { onQuit?() }
+}
+
+// MARK: - Minimalist Native Memory Progress View for Menu Bar
+private final class MemoryStatusMenuView: NSView {
+    private var snapshot: ResourceSnapshot?
+
+    private let primaryLabel = NSTextField(labelWithString: "")
+    private let totalLabel = NSTextField(labelWithString: "")
+    private let pressureDot = NSView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let detailLabel = NSTextField(labelWithString: "")
+    private let barView = SegmentedMemoryBarView()
+    private var statusLeadingWithDot: NSLayoutConstraint?
+    private var statusLeadingNoDot: NSLayoutConstraint?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        autoresizingMask = [.width]
+
+        primaryLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        primaryLabel.textColor = .labelColor
+        primaryLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        totalLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        totalLabel.textColor = .secondaryLabelColor
+        totalLabel.alignment = .right
+        totalLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        barView.translatesAutoresizingMaskIntoConstraints = false
+
+        pressureDot.wantsLayer = true
+        pressureDot.layer?.cornerRadius = 3
+        pressureDot.translatesAutoresizingMaskIntoConstraints = false
+        pressureDot.isHidden = true
+
+        statusLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        detailLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        detailLabel.textColor = .tertiaryLabelColor
+        detailLabel.alignment = .right
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(primaryLabel)
+        addSubview(totalLabel)
+        addSubview(barView)
+        addSubview(pressureDot)
+        addSubview(statusLabel)
+        addSubview(detailLabel)
+
+        let withDot = statusLabel.leadingAnchor.constraint(equalTo: pressureDot.trailingAnchor, constant: 5)
+        let noDot = statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
+        self.statusLeadingWithDot = withDot
+        self.statusLeadingNoDot = noDot
+
+        NSLayoutConstraint.activate([
+            primaryLabel.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            primaryLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+
+            totalLabel.centerYAnchor.constraint(equalTo: primaryLabel.centerYAnchor),
+            totalLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            totalLabel.leadingAnchor.constraint(greaterThanOrEqualTo: primaryLabel.trailingAnchor, constant: 8),
+
+            barView.topAnchor.constraint(equalTo: primaryLabel.bottomAnchor, constant: 5),
+            barView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            barView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            barView.heightAnchor.constraint(equalToConstant: 5),
+
+            pressureDot.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
+            pressureDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            pressureDot.widthAnchor.constraint(equalToConstant: 6),
+            pressureDot.heightAnchor.constraint(equalToConstant: 6),
+
+            statusLabel.topAnchor.constraint(equalTo: barView.bottomAnchor, constant: 4),
+            noDot,
+
+            detailLabel.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            detailLabel.leadingAnchor.constraint(greaterThanOrEqualTo: statusLabel.trailingAnchor, constant: 8)
+        ])
+    }
+
+    func update(snapshot: ResourceSnapshot) {
+        self.snapshot = snapshot
+        let total = max(1, snapshot.totalPhysicalBytes)
+        let backend = min(snapshot.backendBytes ?? 0, total)
+        let sysUsed = min(max(snapshot.systemUsedBytes, backend), total)
+        let otherUsed = sysUsed > backend ? (sysUsed - backend) : 0
+
+        if let b = snapshot.backendBytes {
+            primaryLabel.stringValue = "InvokeAI \(ResourceMetrics.formatBytes(b))"
+        } else {
+            primaryLabel.stringValue = L10n.t("系统内存", "System Memory")
+        }
+
+        let usedStr = ResourceMetrics.formatBytes(sysUsed)
+        let totalStr = ResourceMetrics.formatGBCompact(total)
+        totalLabel.stringValue = "\(usedStr) / \(totalStr)"
+
+        statusLabel.stringValue = snapshot.pressure.label
+        switch snapshot.pressure {
+        case .normal:
+            pressureDot.isHidden = true
+            statusLeadingWithDot?.isActive = false
+            statusLeadingNoDot?.isActive = true
+            statusLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+            statusLabel.textColor = .secondaryLabelColor
+        case .warning:
+            pressureDot.isHidden = false
+            pressureDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+            statusLeadingNoDot?.isActive = false
+            statusLeadingWithDot?.isActive = true
+            statusLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+            statusLabel.textColor = .labelColor
+        case .critical:
+            pressureDot.isHidden = false
+            pressureDot.layer?.backgroundColor = NSColor.systemRed.cgColor
+            statusLeadingNoDot?.isActive = false
+            statusLeadingWithDot?.isActive = true
+            statusLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+            statusLabel.textColor = .labelColor
+        }
+
+        var detailParts: [String] = []
+        if let peak = snapshot.peakBackendBytes, snapshot.backendBytes != nil {
+            detailParts.append(L10n.t("峰值 \(ResourceMetrics.formatBytes(peak))", "Peak \(ResourceMetrics.formatBytes(peak))"))
+        }
+        if snapshot.caffeinateActive {
+            detailParts.append(L10n.t("防休眠", "Awake"))
+        }
+        detailLabel.stringValue = detailParts.joined(separator: " · ")
+
+        barView.update(
+            otherFraction: CGFloat(Double(otherUsed) / Double(total)),
+            backendFraction: CGFloat(Double(backend) / Double(total)),
+            pressure: snapshot.pressure
+        )
+    }
+}
+
+private final class SegmentedMemoryBarView: NSView {
+    private var otherFraction: CGFloat = 0
+    private var backendFraction: CGFloat = 0
+    private var pressure: MemoryPressureLevel = .normal
+
+    func update(otherFraction: CGFloat, backendFraction: CGFloat, pressure: MemoryPressureLevel) {
+        self.otherFraction = max(0, min(1, otherFraction))
+        self.backendFraction = max(0, min(1 - self.otherFraction, backendFraction))
+        self.pressure = pressure
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2.0
+        let clipPath = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        clipPath.addClip()
+
+        // Track background
+        NSColor.labelColor.withAlphaComponent(0.10).setFill()
+        bounds.fill()
+
+        // Other system memory segment
+        let otherWidth = bounds.width * otherFraction
+        if otherWidth > 0.5 {
+            NSColor.secondaryLabelColor.withAlphaComponent(0.35).setFill()
+            NSRect(x: 0, y: 0, width: otherWidth, height: bounds.height).fill()
+        }
+
+        // InvokeAI footprint segment (Bistre caramel / amber / coral red)
+        let backendWidth = bounds.width * backendFraction
+        if backendWidth > 0.5 {
+            let accent: NSColor
+            switch pressure {
+            case .normal:
+                accent = NSColor(srgbRed: 0.78, green: 0.51, blue: 0.30, alpha: 1.0)
+            case .warning:
+                accent = .systemOrange
+            case .critical:
+                accent = .systemRed
+            }
+            accent.setFill()
+            NSRect(x: otherWidth, y: 0, width: backendWidth, height: bounds.height).fill()
+        }
+    }
 }
