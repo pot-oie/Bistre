@@ -1,3 +1,4 @@
+import BistreCore
 import Cocoa
 
 final class StatusBarController: NSObject, NSMenuDelegate {
@@ -15,7 +16,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     // Lightweight low-frequency breathing timer (only runs during starting/stopping/busy)
     private var pulseTimer: Timer?
-    private var pulsePhase: Double = 0.0
+    private var pulseFrameIndex: Int = 0
+    private var cachedBreathingKey: String = ""
+    private var cachedBreathingFrames: [NSImage] = []
+    private static let breathingFrameCount = 12
 
     var onMenuWillOpen: (() -> Void)?
 
@@ -205,19 +209,35 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func updateBreathingTimer() {
         let needsBreath = currentSignalStyle().shouldBreathe
         if needsBreath && pulseTimer == nil {
-            pulsePhase = 0.0
-            pulseTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            pulseFrameIndex = 0
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.13, repeats: true) { [weak self] _ in
                 guard let self = self else { return }
-                self.pulsePhase += 0.16
-                // Gentle sine wave between 0.38 and 1.0 (~3.1s period)
-                let alpha = CGFloat(0.69 + 0.31 * cos(self.pulsePhase))
-                self.renderIcon(dotAlpha: alpha)
+                self.renderCachedBreathingFrame()
             }
+            timer.tolerance = 0.03
+            pulseTimer = timer
         } else if !needsBreath && pulseTimer != nil {
             pulseTimer?.invalidate()
             pulseTimer = nil
-            pulsePhase = 0.0
+            pulseFrameIndex = 0
+            cachedBreathingFrames.removeAll()
+            cachedBreathingKey = ""
         }
+    }
+
+    private func renderCachedBreathingFrame() {
+        let isDark = statusItem.button?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let key = "\(serviceState)-\(queueState)-\(isDark)"
+        if cachedBreathingKey != key || cachedBreathingFrames.count != Self.breathingFrameCount {
+            cachedBreathingKey = key
+            cachedBreathingFrames = (0..<Self.breathingFrameCount).map { idx in
+                let phase = (Double(idx) / Double(Self.breathingFrameCount)) * 2.0 * .pi
+                let alpha = CGFloat(0.69 + 0.31 * cos(phase))
+                return makeStatusIcon(dotAlpha: alpha)
+            }
+        }
+        statusItem.button?.image = cachedBreathingFrames[pulseFrameIndex % Self.breathingFrameCount]
+        pulseFrameIndex = (pulseFrameIndex + 1) % Self.breathingFrameCount
     }
 
     private func renderIcon(dotAlpha: CGFloat) {

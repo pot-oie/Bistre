@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-enum ServiceState: Equatable {
+public enum ServiceState: Equatable {
     case idle
     case starting
     case running(pid: Int32, version: String?)
@@ -10,7 +10,7 @@ enum ServiceState: Equatable {
     case portConflict(port: Int)
     case crashed(exitCode: Int32)
 
-    var isHealthy: Bool {
+    public var isHealthy: Bool {
         switch self {
         case .running, .externalAttached:
             return true
@@ -19,7 +19,7 @@ enum ServiceState: Equatable {
         }
     }
 
-    var isActive: Bool {
+    public var isActive: Bool {
         switch self {
         case .starting, .running, .externalAttached:
             return true
@@ -28,7 +28,7 @@ enum ServiceState: Equatable {
         }
     }
 
-    var statusDescription: String {
+    public var statusDescription: String {
         switch self {
         case .idle:
             return L10n.t("已停止", "Stopped")
@@ -54,17 +54,22 @@ enum ServiceState: Equatable {
     }
 }
 
-struct HealthProbeResult {
-    let isHealthy: Bool
-    let version: String?
+public struct HealthProbeResult {
+    public let isHealthy: Bool
+    public let version: String?
+
+    public init(isHealthy: Bool, version: String?) {
+        self.isHealthy = isHealthy
+        self.version = version
+    }
 }
 
-enum QueueActivityState: Equatable {
+public enum QueueActivityState: Equatable {
     case idle
     case busy(inProgress: Int, pending: Int)
     case completedUnread(count: Int)
 
-    var statusLabel: String? {
+    public var statusLabel: String? {
         switch self {
         case .idle:
             return nil
@@ -79,29 +84,40 @@ enum QueueActivityState: Equatable {
     }
 }
 
-struct QueueBusyStatus {
-    let inProgress: Int
-    let pending: Int
-    let completed: Int
-    var isBusy: Bool { inProgress > 0 || pending > 0 }
+public struct QueueBusyStatus: Equatable {
+    public let inProgress: Int
+    public let pending: Int
+    public let completed: Int
+    public var isBusy: Bool { inProgress > 0 || pending > 0 }
+
+    public init(inProgress: Int, pending: Int, completed: Int) {
+        self.inProgress = inProgress
+        self.pending = pending
+        self.completed = completed
+    }
 }
 
-final class HealthMonitor {
+public final class HealthMonitor {
     private var timer: Timer?
+    private var currentInterval: TimeInterval = 0
     private let session: URLSession
-    var onProbeResult: ((HealthProbeResult) -> Void)?
-    var onQueueStatus: ((QueueBusyStatus) -> Void)?
+    public var onProbeResult: ((HealthProbeResult) -> Void)?
+    public var onQueueStatus: ((QueueBusyStatus) -> Void)?
 
-    init() {
+    public init() {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 1.2
         cfg.timeoutIntervalForResource = 1.5
         self.session = URLSession(configuration: cfg)
     }
 
-    func start(interval: TimeInterval = 1.8) {
+    public func start(interval: TimeInterval = 1.8) {
+        if timer != nil, abs(currentInterval - interval) < 0.05 {
+            return
+        }
         stop()
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        currentInterval = interval
+        let newTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.probeOnce { result in
                 DispatchQueue.main.async {
                     self?.onProbeResult?(result)
@@ -116,16 +132,26 @@ final class HealthMonitor {
                 }
             }
         }
+        // Allow macOS timer coalescing to save CPU wakeups and power
+        newTimer.tolerance = min(1.0, interval * 0.25)
+        timer = newTimer
     }
 
-    func stop() {
+    /// Dynamically updates the polling cadence (e.g. fast during startup/busy, relaxed when idle).
+    public func setInterval(_ interval: TimeInterval) {
+        guard timer != nil else { return }
+        start(interval: interval)
+    }
+
+    public func stop() {
         timer?.invalidate()
         timer = nil
+        currentInterval = 0
     }
 
     /// Two-tier health check: tries /api/v1/app/version first; if 404 (future API path change),
     /// gracefully falls back to probing the root endpoint `/`.
-    func probeOnce(completion: @escaping (HealthProbeResult) -> Void) {
+    public func probeOnce(completion: @escaping (HealthProbeResult) -> Void) {
         let versionURL = ConfigStore.shared.healthURL
         var request = URLRequest(url: versionURL)
         request.httpMethod = "GET"
@@ -134,12 +160,7 @@ final class HealthMonitor {
         session.dataTask(with: request) { [weak self] data, response, error in
             if let http = response as? HTTPURLResponse, error == nil {
                 if (200..<300).contains(http.statusCode) {
-                    var version: String?
-                    if let data = data,
-                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let v = json["version"] as? String {
-                        version = v
-                    }
+                    let version = data.flatMap(Self.parseAppVersion(from:))
                     completion(HealthProbeResult(isHealthy: true, version: version))
                     return
                 }
@@ -166,7 +187,7 @@ final class HealthMonitor {
     }
 
     /// Lightweight synchronous TCP connect check to detect whether a port is already bound.
-    func isPortListening(host: String, port: Int) -> Bool {
+    public func isPortListening(host: String, port: Int) -> Bool {
         let sock = socket(AF_INET, SOCK_STREAM, 0)
         guard sock >= 0 else { return false }
         defer { close(sock) }
@@ -190,7 +211,7 @@ final class HealthMonitor {
         return result == 0
     }
 
-    func probeQueueAsync(completion: @escaping (QueueBusyStatus?) -> Void) {
+    public func probeQueueAsync(completion: @escaping (QueueBusyStatus?) -> Void) {
         var req = URLRequest(url: ConfigStore.shared.queueStatusURL)
         req.httpMethod = "GET"
         req.timeoutInterval = 1.0
@@ -200,22 +221,17 @@ final class HealthMonitor {
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
-                  let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let queue = json["queue"] as? [String: Any] else {
+                  let data = data else {
                 completion(nil)
                 return
             }
-            let inProgress = queue["in_progress"] as? Int ?? 0
-            let pending = queue["pending"] as? Int ?? 0
-            let completed = queue["completed"] as? Int ?? 0
-            completion(QueueBusyStatus(inProgress: inProgress, pending: pending, completed: completed))
+            completion(Self.parseQueueStatus(from: data))
         }.resume()
     }
 
     /// Queries InvokeAI queue status synchronously (bounded to 1s) to protect active generation jobs on quit.
     /// Gracefully returns nil if endpoint is unavailable or changed in a future InvokeAI release.
-    func fetchQueueBusyStatusSync(timeout: TimeInterval = 1.0) -> QueueBusyStatus? {
+    public func fetchQueueBusyStatusSync(timeout: TimeInterval = 1.0) -> QueueBusyStatus? {
         let semaphore = DispatchSemaphore(value: 0)
         var status: QueueBusyStatus?
         probeQueueAsync { result in
@@ -224,5 +240,25 @@ final class HealthMonitor {
         }
         _ = semaphore.wait(timeout: .now() + timeout)
         return status
+    }
+
+    public static func parseAppVersion(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let v = json["version"] as? String,
+              !v.isEmpty else {
+            return nil
+        }
+        return v
+    }
+
+    public static func parseQueueStatus(from data: Data) -> QueueBusyStatus? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let queue = json["queue"] as? [String: Any] else {
+            return nil
+        }
+        let inProgress = queue["in_progress"] as? Int ?? 0
+        let pending = queue["pending"] as? Int ?? 0
+        let completed = queue["completed"] as? Int ?? 0
+        return QueueBusyStatus(inProgress: inProgress, pending: pending, completed: completed)
     }
 }

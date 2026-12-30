@@ -1,3 +1,4 @@
+import BistreCore
 import Cocoa
 
 final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate {
@@ -18,8 +19,15 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     private let revealLogBtn = NSButton()
     private let clearBtn = NSButton()
     private var lastState: ServiceState = .idle
-
     private var currentFilter: String = ""
+    private var isDirty: Bool = true
+    private var filterDebounceWorkItem: DispatchWorkItem?
+    private static let maxDisplayedCharacters = 420_000
+    private static let trimTargetCharacters = 340_000
+
+    var isPanelVisible: Bool {
+        window?.isVisible == true
+    }
 
     var onOpenMainWindow: (() -> Void)?
     var onOpenTerminal: (() -> Void)?
@@ -202,9 +210,13 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     private func bindLogBuffer() {
-        renderFullSnapshot()
         subscriptionId = logBuffer.subscribe { [weak self] chunk in
             guard let self = self else { return }
+            // Zero idle waste: skip text layout while the console panel is hidden
+            guard self.isPanelVisible else {
+                self.isDirty = true
+                return
+            }
             if self.currentFilter.isEmpty {
                 self.appendHighlighted(chunk)
             } else {
@@ -261,6 +273,10 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     func showAndFocus() {
+        if isDirty {
+            isDirty = false
+            renderFullSnapshot()
+        }
         window?.orderFrontRegardless()
     }
 
@@ -325,10 +341,23 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
             ]))
         }
 
-        textView.textStorage?.append(attributed)
+        if let storage = textView.textStorage {
+            storage.append(attributed)
+            trimTextStorageIfNeeded(storage)
+        }
         if shouldAutoScroll {
             textView.scrollToEndOfDocument(nil)
         }
+    }
+
+    /// Keeps NSTextView memory strictly bounded during multi-day runs.
+    private func trimTextStorageIfNeeded(_ storage: NSTextStorage) {
+        guard storage.length > Self.maxDisplayedCharacters else { return }
+        let excess = storage.length - Self.trimTargetCharacters
+        let raw = storage.string as NSString
+        let newlineRange = raw.range(of: "\n", options: [], range: NSRange(location: excess, length: min(4096, raw.length - excess)))
+        let cutLength = (newlineRange.location != NSNotFound) ? (newlineRange.location + 1) : excess
+        storage.deleteCharacters(in: NSRange(location: 0, length: min(cutLength, storage.length)))
     }
 
     private func logColor(for line: String) -> NSColor {
@@ -354,8 +383,16 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     func controlTextDidChange(_ obj: Notification) {
-        currentFilter = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        renderFullSnapshot()
+        let nextFilter = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        filterDebounceWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.currentFilter = nextFilter
+            self.isDirty = false
+            self.renderFullSnapshot()
+        }
+        filterDebounceWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
     }
 
     @objc private func handleOpenMain() { onOpenMainWindow?() }

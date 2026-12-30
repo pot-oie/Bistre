@@ -1,3 +1,4 @@
+import BistreCore
 import Cocoa
 
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {

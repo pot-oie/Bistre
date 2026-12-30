@@ -1,13 +1,13 @@
 import Foundation
 import ServiceManagement
 
-enum PreferredTerminal: String, CaseIterable {
+public enum PreferredTerminal: String, CaseIterable {
     case ghostty = "Ghostty"
     case terminal = "Terminal"
     case iterm = "iTerm"
     case warp = "Warp"
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .ghostty: return "Ghostty"
         case .terminal: return L10n.t("系统终端 (Terminal.app)", "Terminal.app")
@@ -17,14 +17,14 @@ enum PreferredTerminal: String, CaseIterable {
     }
 }
 
-enum PyPIMirrorPreset: String, CaseIterable {
+public enum PyPIMirrorPreset: String, CaseIterable {
     case official = "official"
     case tuna = "tuna"
     case aliyun = "aliyun"
     case ustc = "ustc"
     case custom = "custom"
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .official: return L10n.t("官方默认 (pypi.org)", "Official (pypi.org)")
         case .tuna: return L10n.t("清华 TUNA 镜像", "Tsinghua TUNA Mirror")
@@ -34,7 +34,7 @@ enum PyPIMirrorPreset: String, CaseIterable {
         }
     }
 
-    var presetURL: String? {
+    public var presetURL: String? {
         switch self {
         case .official: return nil
         case .tuna: return "https://pypi.tuna.tsinghua.edu.cn/simple"
@@ -45,12 +45,12 @@ enum PyPIMirrorPreset: String, CaseIterable {
     }
 }
 
-enum HFMirrorPreset: String, CaseIterable {
+public enum HFMirrorPreset: String, CaseIterable {
     case official = "official"
     case hfMirror = "hf-mirror"
     case custom = "custom"
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .official: return L10n.t("官方默认 (huggingface.co)", "Official (huggingface.co)")
         case .hfMirror: return L10n.t("HF-Mirror 国内镜像", "HF-Mirror (hf-mirror.com)")
@@ -58,7 +58,7 @@ enum HFMirrorPreset: String, CaseIterable {
         }
     }
 
-    var presetURL: String? {
+    public var presetURL: String? {
         switch self {
         case .official: return nil
         case .hfMirror: return "https://hf-mirror.com"
@@ -67,10 +67,14 @@ enum HFMirrorPreset: String, CaseIterable {
     }
 }
 
-final class ConfigStore {
-    static let shared = ConfigStore()
+public final class ConfigStore {
+    public static let shared = ConfigStore()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     private enum Keys {
         static let invokeRoot = "invoke.rootPath"
@@ -99,17 +103,17 @@ final class ConfigStore {
         static let lastExportDirectory = "invoke.lastExportDirectory"
     }
 
-    var invokeRoot: String {
+    public var invokeRoot: String {
         get { defaults.string(forKey: Keys.invokeRoot) ?? "\(NSHomeDirectory())/InvokeAI" }
         set { defaults.set(newValue, forKey: Keys.invokeRoot) }
     }
 
-    var host: String {
+    public var host: String {
         get { defaults.string(forKey: Keys.host) ?? "127.0.0.1" }
         set { defaults.set(newValue, forKey: Keys.host) }
     }
 
-    var port: Int {
+    public var port: Int {
         get {
             let stored = defaults.integer(forKey: Keys.port)
             return stored > 0 ? stored : 9090
@@ -117,12 +121,12 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Keys.port) }
     }
 
-    var extraLaunchArgs: String {
+    public var extraLaunchArgs: String {
         get { defaults.string(forKey: Keys.extraLaunchArgs) ?? "" }
         set { defaults.set(newValue, forKey: Keys.extraLaunchArgs) }
     }
 
-    var preferredTerminal: PreferredTerminal {
+    public var preferredTerminal: PreferredTerminal {
         get {
             if let raw = defaults.string(forKey: Keys.preferredTerminal),
                let val = PreferredTerminal(rawValue: raw) {
@@ -136,7 +140,7 @@ final class ConfigStore {
         set { defaults.set(newValue.rawValue, forKey: Keys.preferredTerminal) }
     }
 
-    var appLanguage: AppLanguage {
+    public var appLanguage: AppLanguage {
         get {
             if let raw = defaults.string(forKey: Keys.appLanguage),
                let val = AppLanguage(rawValue: raw) {
@@ -147,13 +151,13 @@ final class ConfigStore {
         set { defaults.set(newValue.rawValue, forKey: Keys.appLanguage) }
     }
 
-    var webInspectorEnabled: Bool {
+    public var webInspectorEnabled: Bool {
         get { defaults.bool(forKey: Keys.webInspectorEnabled) }
         set { defaults.set(newValue, forKey: Keys.webInspectorEnabled) }
     }
 
     /// Only prompt before quitting if InvokeAI currently has active/queued generation jobs.
-    var smartQuitProtection: Bool {
+    public var smartQuitProtection: Bool {
         get {
             if defaults.object(forKey: Keys.smartQuitProtection) == nil { return true }
             return defaults.bool(forKey: Keys.smartQuitProtection)
@@ -162,7 +166,7 @@ final class ConfigStore {
     }
 
     /// Automatically hold an IOPMAssertion while InvokeAI's generation queue is busy.
-    var preventSleepWhileBusy: Bool {
+    public var preventSleepWhileBusy: Bool {
         get {
             if defaults.object(forKey: Keys.preventSleepWhileBusy) == nil { return true }
             return defaults.bool(forKey: Keys.preventSleepWhileBusy)
@@ -171,12 +175,12 @@ final class ConfigStore {
     }
 
     /// Bind backend to 0.0.0.0 so iPad/mobile devices on the same LAN can access InvokeAI.
-    var allowLANAccess: Bool {
+    public var allowLANAccess: Bool {
         get { defaults.bool(forKey: Keys.allowLANAccess) }
         set { defaults.set(newValue, forKey: Keys.allowLANAccess) }
     }
 
-    var compactTitlebar: Bool {
+    public var compactTitlebar: Bool {
         get {
             if defaults.object(forKey: Keys.compactTitlebar) == nil { return true }
             return defaults.bool(forKey: Keys.compactTitlebar)
@@ -184,7 +188,7 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Keys.compactTitlebar) }
     }
 
-    var globalHotkeyEnabled: Bool {
+    public var globalHotkeyEnabled: Bool {
         get {
             if defaults.object(forKey: Keys.globalHotkeyEnabled) == nil { return true }
             return defaults.bool(forKey: Keys.globalHotkeyEnabled)
@@ -192,7 +196,7 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Keys.globalHotkeyEnabled) }
     }
 
-    var webPageZoom: Double {
+    public var webPageZoom: Double {
         get {
             let stored = defaults.double(forKey: Keys.webPageZoom)
             if stored < 0.6 || stored > 2.0 { return 1.0 }
@@ -204,12 +208,12 @@ final class ConfigStore {
         }
     }
 
-    var savedThemeHex: String {
+    public var savedThemeHex: String {
         get { defaults.string(forKey: Keys.themeHex) ?? "#1e1e2e" }
         set { defaults.set(newValue, forKey: Keys.themeHex) }
     }
 
-    var savedThemeIsDark: Bool {
+    public var savedThemeIsDark: Bool {
         get {
             if defaults.object(forKey: Keys.themeIsDark) == nil { return true }
             return defaults.bool(forKey: Keys.themeIsDark)
@@ -217,7 +221,7 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Keys.themeIsDark) }
     }
 
-    var pypiMirrorPreset: PyPIMirrorPreset {
+    public var pypiMirrorPreset: PyPIMirrorPreset {
         get {
             if let raw = defaults.string(forKey: Keys.pypiMirrorPreset),
                let val = PyPIMirrorPreset(rawValue: raw) {
@@ -228,12 +232,12 @@ final class ConfigStore {
         set { defaults.set(newValue.rawValue, forKey: Keys.pypiMirrorPreset) }
     }
 
-    var customPyPIIndexURL: String {
+    public var customPyPIIndexURL: String {
         get { defaults.string(forKey: Keys.customPyPIIndexURL) ?? "" }
         set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.customPyPIIndexURL) }
     }
 
-    var effectivePyPIIndexURL: String? {
+    public var effectivePyPIIndexURL: String? {
         switch pypiMirrorPreset {
         case .official:
             return nil
@@ -245,7 +249,7 @@ final class ConfigStore {
         }
     }
 
-    var hfMirrorPreset: HFMirrorPreset {
+    public var hfMirrorPreset: HFMirrorPreset {
         get {
             if let raw = defaults.string(forKey: Keys.hfMirrorPreset),
                let val = HFMirrorPreset(rawValue: raw) {
@@ -256,37 +260,37 @@ final class ConfigStore {
         set { defaults.set(newValue.rawValue, forKey: Keys.hfMirrorPreset) }
     }
 
-    var customHFEndpoint: String {
+    public var customHFEndpoint: String {
         get { defaults.string(forKey: Keys.customHFEndpoint) ?? "" }
         set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.customHFEndpoint) }
     }
 
-    var savedWindowFrame: String? {
+    public var savedWindowFrame: String? {
         get { defaults.string(forKey: Keys.savedWindowFrame) }
         set { defaults.set(newValue, forKey: Keys.savedWindowFrame) }
     }
 
-    var savedWindowFullScreen: Bool {
+    public var savedWindowFullScreen: Bool {
         get { defaults.bool(forKey: Keys.savedWindowFullScreen) }
         set { defaults.set(newValue, forKey: Keys.savedWindowFullScreen) }
     }
 
-    var savedConsoleFrame: String? {
+    public var savedConsoleFrame: String? {
         get { defaults.string(forKey: Keys.savedConsoleFrame) }
         set { defaults.set(newValue, forKey: Keys.savedConsoleFrame) }
     }
 
-    var lastUploadDirectory: String? {
+    public var lastUploadDirectory: String? {
         get { defaults.string(forKey: Keys.lastUploadDirectory) }
         set { defaults.set(newValue, forKey: Keys.lastUploadDirectory) }
     }
 
-    var lastExportDirectory: String? {
+    public var lastExportDirectory: String? {
         get { defaults.string(forKey: Keys.lastExportDirectory) }
         set { defaults.set(newValue, forKey: Keys.lastExportDirectory) }
     }
 
-    var effectiveHFEndpoint: String? {
+    public var effectiveHFEndpoint: String? {
         let raw: String?
         switch hfMirrorPreset {
         case .official:
@@ -302,7 +306,7 @@ final class ConfigStore {
 
     /// Environment variables for configured PyPI & Hugging Face mirrors.
     /// Injected into invokeai-web, interactive terminals, and InvokeAI updater processes.
-    func mirrorEnvironmentVariables() -> [String: String] {
+    public func mirrorEnvironmentVariables() -> [String: String] {
         var env: [String: String] = [:]
         if let pypi = effectivePyPIIndexURL {
             env["PIP_INDEX_URL"] = pypi
@@ -315,7 +319,7 @@ final class ConfigStore {
         return env
     }
 
-    var launchAtLogin: Bool {
+    public var launchAtLogin: Bool {
         get { SMAppService.mainApp.status == .enabled }
         set {
             do {
@@ -331,14 +335,14 @@ final class ConfigStore {
     }
 
     // Derived paths & URLs
-    var venvPath: String { "\(invokeRoot)/.venv" }
-    var invokeBinPath: String { "\(venvPath)/bin/invokeai-web" }
-    var logDirPath: String { "\(NSHomeDirectory())/Library/Logs/Bistre" }
-    var logFilePath: String { "\(logDirPath)/invokeai.log" }
-    var outputsDirPath: String { "\(invokeRoot)/outputs" }
-    var bindHost: String { allowLANAccess ? "0.0.0.0" : host }
-    var baseURLString: String { "http://\(host):\(port)" }
-    var baseURL: URL { URL(string: baseURLString)! }
-    var healthURL: URL { URL(string: "\(baseURLString)/api/v1/app/version")! }
-    var queueStatusURL: URL { URL(string: "\(baseURLString)/api/v1/queue/default/status")! }
+    public var venvPath: String { "\(invokeRoot)/.venv" }
+    public var invokeBinPath: String { "\(venvPath)/bin/invokeai-web" }
+    public var logDirPath: String { "\(NSHomeDirectory())/Library/Logs/Bistre" }
+    public var logFilePath: String { "\(logDirPath)/invokeai.log" }
+    public var outputsDirPath: String { "\(invokeRoot)/outputs" }
+    public var bindHost: String { allowLANAccess ? "0.0.0.0" : host }
+    public var baseURLString: String { "http://\(host):\(port)" }
+    public var baseURL: URL { URL(string: baseURLString)! }
+    public var healthURL: URL { URL(string: "\(baseURLString)/api/v1/app/version")! }
+    public var queueStatusURL: URL { URL(string: "\(baseURLString)/api/v1/queue/default/status")! }
 }

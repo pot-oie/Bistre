@@ -1,5 +1,14 @@
 # Bistre Project Rules
 
+## Performance-First Mandate (Highest Priority)
+
+Bistre is a native macOS companion shell for local InvokeAI workloads that saturate Apple Silicon unified memory and GPU/CPU. **Never compete with InvokeAI for CPU, memory, or battery**:
+
+1. **Zero idle waste**: Hidden UI surfaces (closed console panel, closed menu bar dropdown, background main window) must not perform live text layout, frequent redraws, or heavy system sampling. Background timers must use adaptive backoff when idle and set `Timer.tolerance`.
+2. **Never block the main thread**: Synchronous subprocesses (`lsof`, `pkill`, `python`), process-tree inspection, and disk I/O must run off the main thread (`.utility` / `.userInitiated` queues).
+3. **Bounded memory everywhere**: Log buffers, `NSTextView` storage, and caches must enforce hard upper bounds so memory never grows unboundedly over multi-day runs. Destroy transient views (e.g., splash `WKWebView`) immediately after use.
+4. **Minimal syscalls & redraws**: Prefer targeted kernel queries (e.g., `proc_listchildpids` over scanning `PROC_ALL_PIDS`) and frame-cached status icons over repeated per-frame vector rasterization.
+
 ## Development & Release Workflow
 
 1. **Decouple commits from releases**:
@@ -16,3 +25,26 @@
 - Whenever adding, removing, or modifying user-facing features, settings, menus, shortcuts, modules, or architecture contracts, **synchronously update all 4 documentation files** in the same change:
   - `README.md` (default Chinese) & `README.en.md` (English)
   - `docs/ARCHITECTURE.md` & `docs/ARCHITECTURE.zh-CN.md`
+
+## Testing Discipline (Lean & Context-Friendly)
+
+1. **Test pure logic only — no UI tests, no Mock hell**:
+   - Write unit tests only for deterministic, side-effect-free logic in `BistreCore` (parsers, version comparison, ring buffer, config/env derivation, state transitions).
+   - Extract parsing/formatting logic into pure functions instead of introducing protocols/mocks solely for testing.
+   - Do **not** write unit tests for AppKit UI, WKWebView/JS bridges, real subprocesses, real network calls, or trivial getters/setters.
+2. **Table-driven & sub-second budget**:
+   - Consolidate input edge cases into table-driven tests rather than creating dozens of repetitive test methods.
+   - Unit tests must perform zero network I/O, zero `sleep`, and complete in **< 1 second** total.
+3. **Targeted runs during development**:
+   - After local edits, run only the affected test suite: `swift test --filter <SuiteName>` (or skip tests and run `swift build` if only UI/HTML changed).
+   - Run the full `swift test` only before committing multi-module `BistreCore` changes or preparing a release. Keep test output concise so passed test logs do not pollute context.
+
+## Architecture Guardrails
+
+1. **Keep `BistreCore` UI-free**:
+   - Modules under `Sources/BistreCore` must never import `AppKit`/`Cocoa` or present `NSAlert`/`NSOpenPanel`. Return structured results to `App/` or `UI/`.
+2. **File size & cohesion check**:
+   - Avoid growing `AppCoordinator` or utility grab-bags beyond ~500 lines (excluding HTML templates). When adding a new multi-step user flow (e.g., install/upgrade wizards, menus), place it in a dedicated helper rather than appending to `AppCoordinator`.
+3. **Consistent concurrency protection**:
+   - Any mutable state accessed across main/background/handler threads (process handles, flags, buffers) must be guarded consistently by the same lock or serial queue.
+

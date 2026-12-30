@@ -1,18 +1,25 @@
 import Foundation
 
-struct InvokeVersionCheckResult {
-    let localVersion: String?
-    let latestVersion: String?
-    let sourceLabel: String
-    let errorMessage: String?
+public struct InvokeVersionCheckResult {
+    public let localVersion: String?
+    public let latestVersion: String?
+    public let sourceLabel: String
+    public let errorMessage: String?
 
-    var hasUpdate: Bool {
-        guard let latest = latestVersion else { return false }
-        guard let local = localVersion else { return true }
-        return InvokeUpdater.isVersion(latest, newerThan: local)
+    public init(localVersion: String?, latestVersion: String?, sourceLabel: String, errorMessage: String?) {
+        self.localVersion = localVersion
+        self.latestVersion = latestVersion
+        self.sourceLabel = sourceLabel
+        self.errorMessage = errorMessage
     }
 
-    var releaseNotesURL: URL {
+    public var hasUpdate: Bool {
+        guard let latest = latestVersion else { return false }
+        guard let local = localVersion else { return true }
+        return SemVer.isVersion(latest, newerThan: local)
+    }
+
+    public var releaseNotesURL: URL {
         if let latest = latestVersion {
             return URL(string: "https://github.com/invoke-ai/InvokeAI/releases/tag/v\(latest)")
                 ?? URL(string: "https://github.com/invoke-ai/InvokeAI/releases")!
@@ -21,7 +28,7 @@ struct InvokeVersionCheckResult {
     }
 }
 
-enum InvokeTaskOutcome {
+public enum InvokeTaskOutcome {
     case succeeded
     case cancelled
     case failed
@@ -29,15 +36,21 @@ enum InvokeTaskOutcome {
 
 /// Manages InvokeAI version detection (via PyPI / configured mirror, avoiding GitHub API rate limits),
 /// pre-upgrade SQLite database backup, and live-logged installs/upgrades via `uv` or `pip`.
-final class InvokeUpdater {
+public final class InvokeUpdater {
     private let logBuffer: LogRingBuffer
     private let session: URLSession
     private let processLock = NSLock()
     private var activeProcess: Process?
     private var cancelledFlag = false
-    private(set) var isUpdating: Bool = false
+    private var _isUpdating = false
 
-    init(logBuffer: LogRingBuffer) {
+    public var isUpdating: Bool {
+        processLock.lock()
+        defer { processLock.unlock() }
+        return _isUpdating
+    }
+
+    public init(logBuffer: LogRingBuffer) {
         self.logBuffer = logBuffer
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 12.0
@@ -45,7 +58,7 @@ final class InvokeUpdater {
         self.session = URLSession(configuration: cfg)
     }
 
-    func cancelCurrentTask() {
+    public func cancelCurrentTask() {
         processLock.lock()
         cancelledFlag = true
         let proc = activeProcess
@@ -57,10 +70,13 @@ final class InvokeUpdater {
         }
     }
 
-    private func resetCancellation() {
+    private func beginTaskIfIdle() -> Bool {
         processLock.lock()
+        defer { processLock.unlock() }
+        guard !_isUpdating else { return false }
+        _isUpdating = true
         cancelledFlag = false
-        processLock.unlock()
+        return true
     }
 
     private var isCancelled: Bool {
@@ -70,7 +86,7 @@ final class InvokeUpdater {
     }
 
     // MARK: - Version Detection (PyPI JSON / Mirror Simple API — zero GitHub API dependency)
-    func checkLatestVersion(
+    public func checkLatestVersion(
         runningVersion: String?,
         completion: @escaping (InvokeVersionCheckResult) -> Void
     ) {
@@ -168,7 +184,7 @@ final class InvokeUpdater {
         var req = URLRequest(url: url)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bistre-macOS", forHTTPHeaderField: "User-Agent")
-        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
 
         session.dataTask(with: req) { data, response, error in
             if let error = error {
@@ -178,13 +194,11 @@ final class InvokeUpdater {
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
                   let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let info = json["info"] as? [String: Any],
-                  let version = info["version"] as? String else {
+                  let version = Self.parsePyPIJSONVersion(from: data) else {
                 completion(nil, L10n.t("无法解析 PyPI 返回的版本信息。", "Failed to parse PyPI version metadata."))
                 return
             }
-            completion(version.trimmingCharacters(in: .whitespacesAndNewlines), nil)
+            completion(version, nil)
         }.resume()
     }
 
@@ -197,7 +211,7 @@ final class InvokeUpdater {
         }
         var req = URLRequest(url: url)
         req.setValue("Bistre-macOS", forHTTPHeaderField: "User-Agent")
-        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
 
         session.dataTask(with: req) { data, response, error in
             guard error == nil,
@@ -208,8 +222,7 @@ final class InvokeUpdater {
                 completion(nil)
                 return
             }
-            let highest = Self.extractHighestStableVersion(fromSimpleHTML: html)
-            completion(highest)
+            completion(Self.extractHighestStableVersion(fromSimpleHTML: html))
         }.resume()
     }
 
@@ -228,19 +241,32 @@ final class InvokeUpdater {
                 completion(nil)
                 return
             }
-            if let range = finalURL.range(of: "/releases/tag/") {
-                let rawTag = String(finalURL[range.upperBound...])
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "vV /"))
-                if !rawTag.isEmpty && rawTag != "latest" {
-                    completion(rawTag)
-                    return
-                }
-            }
-            completion(nil)
+            completion(Self.extractTagVersion(fromGitHubRedirectURL: finalURL))
         }.resume()
     }
 
-    static func extractHighestStableVersion(fromSimpleHTML html: String) -> String? {
+    // MARK: - Pure Parsers & Classifiers
+    public static func parsePyPIJSONVersion(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = json["info"] as? [String: Any],
+              let version = info["version"] as? String else {
+            return nil
+        }
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func extractTagVersion(fromGitHubRedirectURL finalURL: String) -> String? {
+        guard let range = finalURL.range(of: "/releases/tag/") else { return nil }
+        let rawTag = String(finalURL[range.upperBound...])
+            .split(whereSeparator: { $0 == "?" || $0 == "#" }).first
+            .map(String.init) ?? ""
+        let cleaned = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV /"))
+        guard !cleaned.isEmpty, cleaned.lowercased() != "latest" else { return nil }
+        return cleaned
+    }
+
+    public static func extractHighestStableVersion(fromSimpleHTML html: String) -> String? {
         // Matches invokeai-5.12.0-py3-none-any.whl or invokeai-5.12.0.tar.gz (stable numeric X.Y.Z only)
         let pattern = #"invokeai-(\d+\.\d+(?:\.\d+)?)(?:-py\d|\.tar\.gz)"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
@@ -255,7 +281,7 @@ final class InvokeUpdater {
                   let range = Range(match.range(at: 1), in: html) else { continue }
             let candidate = String(html[range])
             if let currentBest = best {
-                if isVersion(candidate, newerThan: currentBest) {
+                if SemVer.isVersion(candidate, newerThan: currentBest) {
                     best = candidate
                 }
             } else {
@@ -265,38 +291,36 @@ final class InvokeUpdater {
         return best
     }
 
-    static func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {
-        func numericParts(_ v: String) -> [Int] {
-            let cleaned = v.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
-            let base = cleaned.split(whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? cleaned
-            return base.split(separator: ".").compactMap { segment in
-                let digits = segment.prefix { $0.isNumber }
-                return Int(digits)
-            }
+    public static func classifyProgress(for text: String) -> (Int, String?) {
+        let lower = text.lowercased()
+        if text.contains("安装成功") || text.contains("已成功更新") || lower.contains("successfully installed") || lower.contains("installed ") {
+            return (94, L10n.t("安装完成，正在准备启动 InvokeAI…", "Install complete, starting InvokeAI…"))
         }
-        let a = numericParts(lhs)
-        let b = numericParts(rhs)
-        let count = max(a.count, b.count)
-        for i in 0..<count {
-            let av = i < a.count ? a[i] : 0
-            let bv = i < b.count ? b[i] : 0
-            if av != bv { return av > bv }
+        if lower.contains("installing collected") || lower.contains("building wheel") || lower.contains("prepared ") {
+            return (78, L10n.t("正在安装与配置依赖包…", "Installing & configuring packages…"))
         }
-        return false
+        if lower.contains("downloading") || lower.contains("fetching") || lower.contains("using cached") {
+            return (56, L10n.t("正在下载 InvokeAI 与依赖包…", "Downloading InvokeAI & dependencies…"))
+        }
+        if lower.contains("resolved ") || lower.contains("collecting ") || lower.contains("resolving") {
+            return (36, L10n.t("正在解析依赖关系…", "Resolving dependencies…"))
+        }
+        if text.contains("虚拟环境") || lower.contains("creating virtual environment") || lower.contains("using cpython") {
+            return (22, L10n.t("正在准备 Python 3.12 虚拟环境…", "Preparing Python 3.12 virtual environment…"))
+        }
+        return (18, nil)
     }
 
     // MARK: - Pre-Upgrade DB Backup & Upgrade Execution
-    func upgradeInvokeAI(
+    public func upgradeInvokeAI(
         currentVersion: String?,
         targetVersion: String?,
         completion: @escaping (InvokeTaskOutcome, String?) -> Void
     ) {
-        guard !isUpdating else {
+        guard beginTaskIfIdle() else {
             completion(.failed, L10n.t("已有更新任务正在进行中。", "An update is already in progress."))
             return
         }
-        isUpdating = true
-        resetCancellation()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -372,8 +396,11 @@ final class InvokeUpdater {
     }
 
     private func finish(outcome: InvokeTaskOutcome, message: String?, completion: @escaping (InvokeTaskOutcome, String?) -> Void) {
+        processLock.lock()
+        _isUpdating = false
+        processLock.unlock()
+
         DispatchQueue.main.async {
-            self.isUpdating = false
             completion(outcome, message)
         }
     }
@@ -396,16 +423,14 @@ final class InvokeUpdater {
     }
 
     // MARK: - Fresh Installation from Onboarding (Supports Venv & Cache Resume)
-    func installInvokeAI(
+    public func installInvokeAI(
         into targetRoot: String,
         completion: @escaping (InvokeTaskOutcome, String?) -> Void
     ) {
-        guard !isUpdating else {
+        guard beginTaskIfIdle() else {
             completion(.failed, L10n.t("已有安装或更新任务正在进行中。", "An install or update task is already running."))
             return
         }
-        isUpdating = true
-        resetCancellation()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }

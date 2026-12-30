@@ -11,6 +11,7 @@
 
 ## Features
 
+- **Performance-First, Zero Contention with Generation**: Adaptive idle polling backoff, on-demand background telemetry (`proc_listchildpids` subtree queries only when menu/console is open), lazy console layout with strict memory bounds when hidden, and frame-cached status bar breathing icons keep CPU and memory overhead near zero over multi-day runs.
 - **True Single-Process Native macOS Feel**: Main window, Dock presence, `⌘Tab` switching, standard macOS menu bar, fullscreen support, persisted page zoom (`⌘+`/`⌘-`/`⌘0`), and window frame/fullscreen state persistence all belong to one native app. Closing the main window (`⌘W`) hides it without destroying the canvas state—clicking the Dock icon restores your workspace in **0 ms**.
 - **Adaptive Theme Titlebar & Flicker-Free Overlay Splash**: Automatically observes InvokeAI theme switches (such as Mocha / Dark / Light), syncing the native window background and light/dark appearance in real time. Startup runs as a layered overlay splash that probes React SPA mount & paint readiness (`requestAnimationFrame`) before cross-dissolving smoothly into the workspace.
 - **POSIX Process Group Management, Smart Sleep & Safe Shutdown**:
@@ -88,11 +89,14 @@ Bistre/
 │   └── AppIcon.icns               # Original light cotton-paper & bistre ink icon
 ├── Scripts/
 │   └── bundle.sh                  # Release build, bundle & codesign script
-└── Sources/Bistre/
-    ├── App/                       # Entry point, AppDelegate & AppCoordinator
-    ├── Core/                      # Process group manager, InvokeAI updater, health probe, diagnostics/power/metrics, log buffer, L10n, config
-    ├── Web/                       # WKWebView window, overlay splash, JS bridge, loading & diagnostic pages
-    └── UI/                        # Menu bar, non-activating console & preferences panels, terminal launcher
+├── Sources/
+│   ├── BistreCore/                # UI-free core library: process group manager, updaters, SemVer, health probe, power/metrics/network diagnostics, log buffer, L10n, config
+│   └── Bistre/
+│       ├── App/                   # Entry point, AppDelegate, AppCoordinator, install/update flow, wake & global hotkey monitor
+│       ├── Web/                   # WKWebView window, overlay splash, JS bridge, loading/onboarding/diagnostic templates
+│       └── UI/                    # Menu bar, main/Dock menu builder, non-activating console & preferences panels, terminal launcher, image pasteboard
+└── Tests/
+    └── BistreCoreTests/           # Lean table-driven unit tests for BistreCore (< 1s, zero network / zero UI mocks)
 ```
 
 For module boundaries, state machine diagrams, JS bridge contracts, and upgrade compatibility strategies, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

@@ -1,31 +1,38 @@
 import Foundation
 import Darwin
 
-final class BackendProcessManager {
+public final class BackendProcessManager {
     private let logBuffer: LogRingBuffer
+    private let stateLock = NSLock()
     private var process: Process?
     private var processGroupId: pid_t = 0
     private var outputPipe: Pipe?
     private var intentionalStop = false
 
-    var onUnexpectedExit: ((Int32) -> Void)?
-    var onProcessStopped: (() -> Void)?
+    public var onUnexpectedExit: ((Int32) -> Void)?
+    public var onProcessStopped: (() -> Void)?
 
-    var isManagedProcessRunning: Bool {
-        process?.isRunning == true
+    public var isManagedProcessRunning: Bool {
+        stateLock.lock()
+        let proc = process
+        stateLock.unlock()
+        return proc?.isRunning == true
     }
 
-    var managedPID: Int32? {
-        guard let p = process, p.isRunning else { return nil }
+    public var managedPID: Int32? {
+        stateLock.lock()
+        let proc = process
+        stateLock.unlock()
+        guard let p = proc, p.isRunning else { return nil }
         return p.processIdentifier
     }
 
-    init(logBuffer: LogRingBuffer) {
+    public init(logBuffer: LogRingBuffer) {
         self.logBuffer = logBuffer
     }
 
-    func start() throws {
-        guard process?.isRunning != true else { return }
+    public func start() throws {
+        guard !isManagedProcessRunning else { return }
 
         let config = ConfigStore.shared
         let binPath = config.invokeBinPath
@@ -35,7 +42,9 @@ final class BackendProcessManager {
             throw NSError(domain: "dev.bistre.app", code: 1, userInfo: [NSLocalizedDescriptionKey: msg])
         }
 
+        stateLock.lock()
         intentionalStop = false
+        stateLock.unlock()
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binPath)
@@ -75,12 +84,17 @@ final class BackendProcessManager {
             guard let self = self else { return }
             pipe.fileHandleForReading.readabilityHandler = nil
             let code = terminated.terminationStatus
-            let wasIntentional = self.intentionalStop
 
-            DispatchQueue.main.async {
+            self.stateLock.lock()
+            let wasIntentional = self.intentionalStop
+            if self.process === terminated {
                 self.process = nil
                 self.processGroupId = 0
                 self.outputPipe = nil
+            }
+            self.stateLock.unlock()
+
+            DispatchQueue.main.async {
                 if wasIntentional {
                     self.logBuffer.appendSystem("后端服务已优雅停止 (exit code: \(code))")
                     self.onProcessStopped?()
@@ -97,24 +111,28 @@ final class BackendProcessManager {
 
         // Put child into its own POSIX process group so killpg terminates all PyTorch/multiprocessing workers
         let childPid = proc.processIdentifier
-        if setpgid(childPid, childPid) == 0 {
-            self.processGroupId = childPid
-        } else {
-            self.processGroupId = 0
-        }
+        let pgid: pid_t = (setpgid(childPid, childPid) == 0) ? childPid : 0
 
+        stateLock.lock()
         self.process = proc
+        self.processGroupId = pgid
         self.outputPipe = pipe
+        stateLock.unlock()
+
         logBuffer.appendSystem("进程已启动 (PID \(childPid))，等待 API 健康检查就绪…")
     }
 
     /// Synchronously stops the managed process group (and optionally any external invokeai-web matching this root).
-    func stopSync(includeExternal: Bool = true, timeoutSeconds: TimeInterval = 5.0) {
+    public func stopSync(includeExternal: Bool = true, timeoutSeconds: TimeInterval = 5.0) {
+        stateLock.lock()
         intentionalStop = true
+        let proc = process
+        let pgid = processGroupId
+        let pipe = outputPipe
+        stateLock.unlock()
 
-        if let proc = process, proc.isRunning {
+        if let proc = proc, proc.isRunning {
             let pid = proc.processIdentifier
-            let pgid = processGroupId
             logBuffer.appendSystem("正在发送 SIGTERM 优雅停止进程 (PID \(pid))…")
 
             if pgid > 0 {
@@ -138,10 +156,14 @@ final class BackendProcessManager {
                 Thread.sleep(forTimeInterval: 0.2)
             }
 
-            outputPipe?.fileHandleForReading.readabilityHandler = nil
-            process = nil
-            processGroupId = 0
-            outputPipe = nil
+            pipe?.fileHandleForReading.readabilityHandler = nil
+            stateLock.lock()
+            if self.process === proc {
+                self.process = nil
+                self.processGroupId = 0
+                self.outputPipe = nil
+            }
+            stateLock.unlock()
         }
 
         if includeExternal {
@@ -156,5 +178,19 @@ final class BackendProcessManager {
         task.arguments = ["-TERM", "-f", binPath]
         try? task.run()
         task.waitUntilExit()
+    }
+
+    /// Maps backend startup log lines into coarse startup progress milestones.
+    public static func classifyStartupProgress(for text: String) -> (Int, String?) {
+        if text.contains("Invoke running on") {
+            return (96, L10n.t("画布就绪，正在进入…", "Canvas ready, entering workspace…"))
+        }
+        if text.contains("Initializing database") || text.contains("Model cache") || text.contains("ModelInstallService") {
+            return (78, L10n.t("正在加载数据库与模型缓存…", "Loading database & model cache…"))
+        }
+        if text.contains("Using torch device") || text.contains("Patchmatch") || text.contains("InvokeAI version") {
+            return (48, L10n.t("正在初始化 MPS 图形引擎…", "Initializing MPS / PyTorch runtime…"))
+        }
+        return (22, nil)
     }
 }

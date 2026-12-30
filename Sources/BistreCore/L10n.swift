@@ -1,11 +1,11 @@
 import Foundation
 
-enum AppLanguage: String, CaseIterable {
+public enum AppLanguage: String, CaseIterable {
     case system = "system"
     case english = "en"
     case chinese = "zh-Hans"
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .system:
             return L10n.isChinese ? "跟随系统 (System)" : "System Default"
@@ -17,8 +17,8 @@ enum AppLanguage: String, CaseIterable {
     }
 }
 
-enum L10n {
-    static var isChinese: Bool {
+public enum L10n {
+    public static var isChinese: Bool {
         switch ConfigStore.shared.appLanguage {
         case .chinese:
             return true
@@ -30,7 +30,7 @@ enum L10n {
         }
     }
 
-    static func t(_ zh: String, _ en: String) -> String {
+    public static func t(_ zh: String, _ en: String) -> String {
         isChinese ? zh : en
     }
 }

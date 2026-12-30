@@ -8,10 +8,11 @@
 
 ## 1. 设计目标与工程原则
 
-1. **松耦合壳子**：桌面端只负责进程生命周期、原生窗口体验与系统集成，不内嵌 Python 运行时或 InvokeAI 业务代码，确保后端自由升级。
-2. **单一状态源**：所有 UI（菜单栏图标、窗口标题、控制台按钮、错误诊断页）由 `AppCoordinator.state: ServiceState` 单向驱动，禁止跨模块私自修改 UI 状态。
-3. **优雅降级**：所有面向 InvokeAI API 或前端 DOM 的集成均须具备兜底逻辑与 `try/catch` 隔离，绝不因后端接口变更阻塞启动、画布交互或退出。
-4. **原生克制**：遵循 macOS HIG——纯文字菜单、隐藏关闭不销毁画布、按需拦截退出、零第三方依赖。
+1. **性能与资源克制优先（最高宗旨）**：Bistre 服务于重度占用 Apple Silicon 统一内存与 GPU/CPU 的本地 InvokeAI 生图负载，桌面端本身必须做到“零感存在”——闲时降频轮询（含 `Timer.tolerance` 合并唤醒）、按需后台异步采样（`proc_listchildpids` 子树查询而非全系统进程扫描）、隐藏控制台跳过富文本排版、严格有界内存缓冲与呼吸图标帧缓存，绝不与生图引擎争抢资源。
+2. **松耦合壳子**：桌面端只负责进程生命周期、原生窗口体验与系统集成，不内嵌 Python 运行时或 InvokeAI 业务代码，确保后端自由升级。
+3. **单一状态源**：所有 UI（菜单栏图标、窗口标题、控制台按钮、错误诊断页）由 `AppCoordinator.state: ServiceState` 单向驱动，禁止跨模块私自修改 UI 状态。
+4. **优雅降级**：所有面向 InvokeAI API 或前端 DOM 的集成均须具备兜底逻辑与 `try/catch` 隔离，绝不因后端接口变更阻塞启动、画布交互或退出。
+5. **原生克制**：遵循 macOS HIG——纯文字菜单、隐藏关闭不销毁画布、按需拦截退出、零第三方依赖。
 
 ---
 
@@ -23,36 +24,39 @@ flowchart TB
         StatusBar["StatusBarController\n6 态矢量图标 · 内存/局域网 · 最近出图"]
         Console["ConsoleWindowController\n非激活浮窗 · 实时日志 · 诊断报告"]
         Prefs["PreferencesWindowController\n非激活浮窗 · 路径校验 · 偏好配置"]
+        Menu["MenuBuilder & OutputPasteboard\n主菜单/Dock 菜单 · 出图剪贴板"]
         Term["TerminalLauncher\nGhostty / Terminal / iTerm2 / Warp"]
     end
 
     subgraph Web["Web 层 (Sources/Bistre/Web)"]
         MainWin["MainWebWindowController\nInvokeWebView · 双层遮罩 · SPA 就绪探测"]
         Bridge["WebViewBridge\nblob 导出 · 主题同步 · 就绪信号 · 上传"]
-        Loading["LoadingPageHTML\n4 阶段启动页 · 引导页 · 诊断页"]
+        Loading["LoadingPageHTML & OnboardingPageHTML\n4 阶段启动页 · 引导页 · 诊断页"]
     end
 
     subgraph App["App 协调层 (Sources/Bistre/App)"]
         Delegate["AppDelegate\nNSApplication 生命周期入口"]
         Coord["AppCoordinator\n单一状态源 · 防休眠 · 事件路由 · 退出决策"]
+        Flow["InvokeInstallFlow\n安装/续装/更新交互编排"]
+        SysEv["SystemEventMonitor\n休眠唤醒监听 · Carbon 全局热键"]
     end
 
-    subgraph Core["Core 核心层 (Sources/Bistre/Core)"]
+    subgraph Core["BistreCore 核心层 (Sources/BistreCore · 零 AppKit 依赖)"]
         Proc["BackendProcessManager\nPOSIX 进程组托管 · 局域网绑定 · 镜像注入"]
-        Updater["InvokeUpdater\nPyPI/镜像版本检测 · DB 备份 · uv/pip 升级"]
+        Updater["InvokeUpdater & AppUpdateChecker\n免限流版本检测 · DB 备份 · uv/pip · SemVer"]
         Health["HealthMonitor\n双级健康探针 · TCP 端口探测 · 队列查询"]
-        Diag["SystemDiagnostics\nIOPMAssertion · RSS/内存压力 · 最新出图 · lsof · 更新检查"]
-        SysEv["SystemEventMonitor\n休眠唤醒监听 · Carbon 全局热键"]
-        Log["LogRingBuffer\n有界环形缓冲 · 10MB 异步落盘轮转"]
+        Metrics["PowerAndMetrics & NetworkAndDiagnostics\nIOPMAssertion · RSS/压力 · 出图 · lsof · 报告"]
+        Log["LogRingBuffer\n有界环形缓冲 · 10MB 运行期异步轮转"]
         Cfg["ConfigStore & L10n\nUserDefaults · 镜像预设 · 中英双语热切换"]
     end
 
     Backend["本地 invokeai-web (Python 3.12)"]
 
     Delegate --> Coord
-    Coord --> StatusBar & Console & Prefs & Term
+    Coord --> StatusBar & Console & Prefs & Menu & Term & Flow & SysEv
     Coord --> MainWin
-    Coord --> Proc & Updater & Health & Diag & SysEv & Log
+    Coord --> Proc & Updater & Health & Metrics & Log
+    Flow --> Proc & Updater & MainWin
     MainWin --> Bridge & Loading
     Console --> Log
     Prefs --> Cfg
@@ -71,24 +75,29 @@ flowchart TB
 
 | 目录 | 模块 | 负责 | 禁止 |
 | :--- | :--- | :--- | :--- |
-| `App/` | `AppDelegate.swift` | 承接 macOS 系统生命周期回调并转发给 `AppCoordinator` | 禁止包含任何业务逻辑或 UI 构建 |
-| `App/` | `AppCoordinator.swift` | 维护唯一 `ServiceState`、串联模块回调、构建主菜单/Dock 菜单、处理启动/休眠/退出流程 | 禁止直接操作底层 `Process`、`URLSession` 或 `WKWebView` 内部配置 |
-| `Core/` | `ConfigStore.swift` | 所有持久化键定义、默认值、PyPI/HF 镜像预设与环境变量构造、衍生路径与 URL 计算 | 禁止依赖 UI 层 |
-| `Core/` | `BackendProcessManager.swift` | 进程组拉起、镜像与运行环境变量注入、`Pipe` 采集、同步优雅停止 (`SIGTERM` → `SIGKILL`) | 禁止持有窗口或弹 `NSAlert` |
-| `Core/` | `InvokeUpdater.swift` | 从零安装 InvokeAI（`uv`/`pip`）、免 GitHub API 限流的版本检测（镜像 Simple API / PyPI JSON / GitHub 网页重定向）、升级前 `invokeai.db` 备份、实时日志串流升级 | 禁止直接弹窗或操作 UI 窗口 |
-| `Core/` | `HealthMonitor.swift` | 所有本地 HTTP/TCP 探测（健康检查、端口占用检测、队列状态查询） | 禁止直接操作进程启停 |
-| `Core/` | `LogRingBuffer.swift` | 线程安全环形缓存（上限 5,000 行）、异步落盘至 `~/Library/Logs/Bistre/invokeai.log` 与 10 MB 轮转、订阅者分发 | 禁止在主线程执行磁盘写入 |
-| `Core/` | `SystemEventMonitor.swift` | `NSWorkspace.didWakeNotification` 与 Carbon 全局热键（`⌃⌥I`）注册/注销 | 禁止直接操作窗口显隐 |
-| `Core/` | `SystemDiagnostics.swift` | `IOPMAssertion` 防休眠、进程树 `ri_phys_footprint`（含 CPU + Metal/MPS）与峰值追踪、Mach `host_statistics64` 系统内存与压力、最新出图发现/剪贴板、局域网 IP 与 `lsof` 端口占用溯源、诊断报告构建、GitHub Releases 更新检查 | 禁止直接操作 UI 控件 |
-| `Core/` | `L10n.swift` | 中英文双语解析与热切换 | 禁止依赖 UI 控制器 |
-| `Web/` | `MainWebWindowController.swift` | `InvokeWebView` 右键菜单精简、双层启动遮罩与 SPA 渲染就绪探测、主窗口隐藏常驻、窗口尺寸与全屏状态记忆、缩放记忆与去重主题应用 | 禁止管理后端进程 |
-| `Web/` | `WebViewBridge.swift` | `WKUIDelegate`、`WKNavigationDelegate`、`WKDownloadDelegate`、`WKScriptMessageHandler`、注入脚本与上传/导出目录独立记忆 | 禁止依赖 InvokeAI 私有 React/CSS 类名 |
-| `Web/` | `LoadingPageHTML.swift` | 无外部依赖的内联 HTML 模板（启动页、错误/端口冲突页） | 禁止硬编码与用户主题冲突的固定背景色 |
-| `UI/` | `NonactivatingPanel.swift` | 通用 `.nonactivatingPanel` 浮窗基类，确保辅助窗口不抢占/唤起后台主窗口 | 禁止包含业务逻辑 |
-| `UI/` | `StatusBarController.swift` | 6 态矢量状态图标绘制、原生分段内存进度条视图（`menuWillOpen` 按需采样）、精简高频一级菜单与「工具与更新」二级菜单 | 禁止在菜单项中混入冗余图标或 emoji |
-| `UI/` | `ConsoleWindowController.swift` | 订阅 `LogRingBuffer`、浮窗位置/尺寸记忆、按日志级别着色、关键字实时过滤、实时内存摘要与一键复制诊断报告 | 禁止保存全量无界日志副本 |
-| `UI/` | `PreferencesWindowController.swift` | 3 页签原生偏好浮窗（通用 / 引擎与网络 / 高级）、根目录可执行文件实时校验、PyPI/HF 镜像配置、保存并通知重启需求 | 禁止直接重启后端进程（应通过 `onSettingsChanged` 交由协调器） |
-| `UI/` | `TerminalLauncher.swift` | 根据用户偏好拉起 Ghostty / Terminal / iTerm2 / Warp，激活 `.venv` 并导出镜像环境变量 | 禁止阻塞主线程 |
+| `Bistre/App/` | `AppDelegate.swift` | 承接 macOS 系统生命周期回调并转发给 `AppCoordinator` | 禁止包含任何业务逻辑或 UI 构建 |
+| `Bistre/App/` | `AppCoordinator.swift` | 维护唯一 `ServiceState`、串联模块回调、处理启动/休眠/退出与资源同步流程 | 禁止直接操作底层 `Process`、`URLSession`、`WKWebView` 或堆砌菜单/安装弹窗 |
+| `Bistre/App/` | `InvokeInstallFlow.swift` | 编排首次选目录、从零安装/断点续装、InvokeAI 升级与 Bistre 更新结果弹窗 | 禁止直接管理进程组或轮询健康状态 |
+| `Bistre/App/` | `SystemEventMonitor.swift` | `NSWorkspace.didWakeNotification` 与 Carbon 全局热键（`⌃⌥I`）注册/注销 | 禁止直接操作窗口显隐 |
+| `BistreCore/` | `ConfigStore.swift` | 所有持久化键定义、默认值、PyPI/HF 镜像预设与环境变量构造、衍生路径与 URL 计算（支持注入 `UserDefaults`） | 禁止依赖 AppKit/UI 层 |
+| `BistreCore/` | `BackendProcessManager.swift` | 锁保护的进程组拉起、镜像与运行环境变量注入、`Pipe` 采集、同步优雅停止 (`SIGTERM` → `SIGKILL`)、启动进度分类 | 禁止持有窗口或弹 `NSAlert` |
+| `BistreCore/` | `InvokeUpdater.swift` | 从零安装 InvokeAI（`uv`/`pip`）、免限流版本检测（镜像 Simple API / PyPI JSON / GitHub 网页重定向）、升级前 `invokeai.db` 备份、锁保护状态与纯解析函数 | 禁止直接弹窗或操作 UI 窗口 |
+| `BistreCore/` | `AppUpdateChecker.swift` | Bistre 自身免限流更新检测（优先 GitHub `/releases/latest` 重定向，API 兜底），返回结构化结果 | 禁止 `import Cocoa` 或弹 `NSAlert` |
+| `BistreCore/` | `SemVer.swift` | 统一的语义化版本号比较工具（供 `InvokeUpdater` 与 `AppUpdateChecker` 共用） | 禁止重复实现版本比较逻辑 |
+| `BistreCore/` | `HealthMonitor.swift` | 所有本地 HTTP/TCP 探测（健康检查、端口占用检测、队列状态查询）与响应 JSON 纯解析 | 禁止直接操作进程启停 |
+| `BistreCore/` | `LogRingBuffer.swift` | 线程安全环形缓存（上限 5,000 行）、异步落盘至 `~/Library/Logs/Bistre/invokeai.log` 与运行期 10 MB 轮转、订阅者分发 | 禁止在主线程执行磁盘写入 |
+| `BistreCore/` | `PowerAndMetrics.swift` | `IOPMAssertion` 防休眠、进程树 `ri_phys_footprint`（含 CPU + Metal/MPS）与峰值追踪、Mach `host_statistics64` 系统内存与压力 | 禁止直接操作 UI 控件 |
+| `BistreCore/` | `NetworkAndDiagnostics.swift` | 纯文件系统最新出图发现、局域网 IP、`lsof` 端口占用溯源及纯解析、诊断报告构建 | 禁止依赖 `NSPasteboard` 或 UI 控件 |
+| `BistreCore/` | `L10n.swift` | 中英文双语解析与热切换 | 禁止依赖 UI 控制器 |
+| `Bistre/Web/` | `MainWebWindowController.swift` | `InvokeWebView` 右键菜单精简、双层启动遮罩与 SPA 渲染就绪探测、主窗口隐藏常驻、窗口尺寸与全屏状态记忆、缩放记忆与浮层百分比 HUD、去重主题应用 | 禁止管理后端进程 |
+| `Bistre/Web/` | `WebViewBridge.swift` | `WKUIDelegate`、`WKNavigationDelegate`、`WKDownloadDelegate`、`WKScriptMessageHandler`、注入脚本与上传/导出目录独立记忆 | 禁止依赖 InvokeAI 私有 React/CSS 类名 |
+| `Bistre/Web/` | `LoadingPageHTML.swift` / `OnboardingPageHTML.swift` | 无外部依赖的内联 HTML 模板（启动页、安装进度页、错误/端口冲突页、首次引导页） | 禁止硬编码与用户主题冲突的固定背景色 |
+| `Bistre/UI/` | `NonactivatingPanel.swift` | 通用 `.nonactivatingPanel` 浮窗基类，确保辅助窗口不抢占/唤起后台主窗口 | 禁止包含业务逻辑 |
+| `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` | 主菜单栏与 Dock 菜单构建、AppKit 图片剪贴板写入 | 禁止包含服务状态机逻辑 |
+| `Bistre/UI/` | `StatusBarController.swift` | 6 态矢量状态图标绘制、原生分段内存进度条视图（`menuWillOpen` 按需采样）、精简高频一级菜单与「工具与更新」二级菜单 | 禁止在菜单项中混入冗余图标或 emoji |
+| `Bistre/UI/` | `ConsoleWindowController.swift` | 订阅 `LogRingBuffer`、浮窗位置/尺寸记忆、按日志级别着色、关键字实时过滤、实时内存摘要与一键复制诊断报告 | 禁止保存全量无界日志副本 |
+| `Bistre/UI/` | `PreferencesWindowController.swift` | 3 页签原生偏好浮窗（通用 / 引擎与网络 / 高级）、根目录可执行文件实时校验、PyPI/HF 镜像配置、保存并通知重启需求 | 禁止直接重启后端进程（应通过 `onSettingsChanged` 交由协调器） |
+| `Bistre/UI/` | `TerminalLauncher.swift` | 根据用户偏好拉起 Ghostty / Terminal / iTerm2 / Warp，激活 `.venv` 并导出镜像环境变量 | 禁止阻塞主线程 |
 
 ---
 
@@ -178,4 +187,5 @@ stateDiagram-v2
 - [ ] **新增系统级监听**：放入 `SystemEventMonitor`，通过回调暴露给 `AppCoordinator`，不要直接写在 `AppDelegate`。
 - [ ] **新增页面注入脚本**：写入 `WebViewBridge` 并全程包裹 `try/catch`，使用防抖避免高频 DOM 回调。
 - [ ] **新增本地 API 探测**：统一放在 `HealthMonitor` 中，必须设置显式超时（≤ 1.5s）并具备失败降级路径。
-- [ ] **发布前验证**：执行 `./Scripts/bundle.sh` 确认零警告编译、签名校验通过，并验证冷启动、隐藏/唤起、`⌃⌥I`、`⌘Q` 进程组彻底回收。
+- [ ] **核心纯逻辑单测**：仅在 `Tests/BistreCoreTests` 中为无副作用的解析器、版本比较、环形缓冲、配置推导编写表驱动测试（总耗时 < 1 秒）；开发期用 `swift test --filter <SuiteName>` 定向验证，禁止为 AppKit UI 或系统调用堆砌 Mock 测试。
+- [ ] **发布前验证**：执行 `swift test` 与 `./Scripts/bundle.sh` 确认零警告编译、签名校验通过，并验证冷启动、隐藏/唤起、`⌃⌥I`、`⌘Q` 进程组彻底回收。

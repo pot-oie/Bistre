@@ -1,3 +1,4 @@
+import BistreCore
 import Cocoa
 
 enum TerminalLauncher {
