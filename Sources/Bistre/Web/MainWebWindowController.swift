@@ -38,6 +38,8 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     private var splashWebView: WKWebView?
     private var updateToastView: UpdateToastView?
     private var updateToastBottomConstraint: NSLayoutConstraint?
+    private var perfToastView: PerformanceToastView?
+    private var perfToastBottomConstraint: NSLayoutConstraint?
     let bridge = WebViewBridge()
 
     private var hasLoadedApp = false
@@ -627,6 +629,81 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         let bottomConstraint = updateToastBottomConstraint
         updateToastView = nil
         updateToastBottomConstraint = nil
+
+        if !animated {
+            toast.removeFromSuperview()
+            return
+        }
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            toast.animator().alphaValue = 0
+            bottomConstraint?.animator().constant = -10
+        }, completionHandler: {
+            toast.removeFromSuperview()
+        })
+    }
+
+    // MARK: - In-App Performance Warning Toast
+    func showPerformanceWarningToast(
+        warning: PerformanceWarning,
+        onOpenConfig: @escaping () -> Void,
+        onOpenLogs: @escaping () -> Void
+    ) {
+        if let existing = perfToastView {
+            existing.configure(warning: warning)
+            existing.onOpenConfig = { [weak self] in
+                self?.dismissPerformanceWarningToast(animated: true)
+                onOpenConfig()
+            }
+            existing.onOpenLogs = { [weak self] in
+                self?.dismissPerformanceWarningToast(animated: true)
+                onOpenLogs()
+            }
+            return
+        }
+
+        let toast = PerformanceToastView()
+        toast.configure(warning: warning)
+        toast.onOpenConfig = { [weak self] in
+            self?.dismissPerformanceWarningToast(animated: true)
+            onOpenConfig()
+        }
+        toast.onOpenLogs = { [weak self] in
+            self?.dismissPerformanceWarningToast(animated: true)
+            onOpenLogs()
+        }
+        toast.onDismiss = { [weak self] in
+            self?.dismissPerformanceWarningToast(animated: true)
+        }
+        toast.alphaValue = 0
+
+        let targetOffset: CGFloat = (updateToastView != nil) ? -92 : -18
+        let bottomConstraint = toast.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: targetOffset + 18)
+        containerView.addSubview(toast)
+        NSLayoutConstraint.activate([
+            toast.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -18),
+            bottomConstraint
+        ])
+        containerView.layoutSubtreeIfNeeded()
+
+        self.perfToastView = toast
+        self.perfToastBottomConstraint = bottomConstraint
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            toast.animator().alphaValue = 1.0
+            bottomConstraint.animator().constant = targetOffset
+        }
+    }
+
+    func dismissPerformanceWarningToast(animated: Bool = true) {
+        guard let toast = perfToastView else { return }
+        let bottomConstraint = perfToastBottomConstraint
+        perfToastView = nil
+        perfToastBottomConstraint = nil
 
         if !animated {
             toast.removeFromSuperview()

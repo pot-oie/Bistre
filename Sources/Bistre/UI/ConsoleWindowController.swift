@@ -75,15 +75,16 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
         let panel = NonactivatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         panel.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
+        panel.titleVisibility = .hidden
         panel.minSize = NSSize(width: 680, height: 380)
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.titlebarAppearsTransparent = true
-        panel.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
+        panel.backgroundColor = NSColor(srgbRed: 0.105, green: 0.100, blue: 0.108, alpha: 1.0)
         if let savedStr = ConfigStore.shared.savedConsoleFrame {
             let rect = NSRectFromString(savedStr)
             if rect.width >= 680 && rect.height >= 380 && Self.isRectVisibleOnAnyScreen(rect) {
@@ -151,6 +152,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         levelControl.controlSize = .small
         levelControl.trackingMode = .selectOne
         levelControl.selectedSegment = 0
+        levelControl.selectedSegmentBezelColor = NSColor(srgbRed: 0.710, green: 0.427, blue: 0.239, alpha: 1.0)
         levelControl.target = self
         levelControl.action = #selector(handleLevelFilterChanged)
         levelControl.setContentHuggingPriority(.required, for: .horizontal)
@@ -191,7 +193,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         scrollView.hasHorizontalScroller = false
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.08, blue: 0.10, alpha: 1.0)
+        scrollView.backgroundColor = NSColor(srgbRed: 0.085, green: 0.082, blue: 0.090, alpha: 1.0)
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -204,7 +206,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
         textView.isEditable = false
         textView.isSelectable = true
-        textView.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.08, blue: 0.10, alpha: 1.0)
+        textView.backgroundColor = NSColor(srgbRed: 0.085, green: 0.082, blue: 0.090, alpha: 1.0)
         textView.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         textView.font = Self.logFont
         textView.textContainerInset = NSSize(width: 14, height: 12)
@@ -236,9 +238,9 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
             topBar.topAnchor.constraint(equalTo: contentView.topAnchor),
             topBar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: 44),
+            topBar.heightAnchor.constraint(equalToConstant: 42),
 
-            statusStack.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 14),
+            statusStack.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 96),
             statusStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             statusStack.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -12),
 

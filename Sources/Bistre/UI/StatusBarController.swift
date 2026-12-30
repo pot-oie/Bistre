@@ -16,6 +16,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private var queueState: QueueActivityState = .idle
     private var lastSnapshot: ResourceSnapshot?
     private var lastLANURL: String?
+    private var lastResidentModels: [ResidentModelInfo] = []
+    private var lastStepProgress: StepProgressSnapshot?
     private var pendingBistreUpdate: AvailableUpdate?
     private var pendingInvokeUpdate: AvailableUpdate?
 
@@ -65,6 +67,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     func rebuildMenu() {
+        // Detach reused NSMenuItem properties from the previous NSMenu before inserting into a new NSMenu;
+        // otherwise AppKit throws NSInternalInconsistencyException ("Item already in another menu").
+        statusItem.menu?.removeAllItems()
+        for reused in [statusMenuItem, resourceMenuItem, lanURLMenuItem, updateBannerMenuItem, toggleMenuItem] {
+            reused.menu?.removeItem(reused)
+        }
+
         let menu = NSMenu()
         menu.delegate = self
 
@@ -119,8 +128,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(makeItem(L10n.t("退出 Bistre", "Quit Bistre"), action: #selector(handleQuit), key: "q"))
 
         statusItem.menu = menu
-        updateState(service: serviceState, queue: queueState)
-        updateMetrics(snapshot: lastSnapshot, lanURL: lastLANURL)
+        updateState(service: serviceState, queue: queueState, stepProgress: lastStepProgress)
+        updateMetrics(snapshot: lastSnapshot, lanURL: lastLANURL, residentModels: lastResidentModels)
         updatePendingUpdates(bistre: pendingBistreUpdate, invoke: pendingInvokeUpdate)
     }
 
@@ -134,11 +143,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return item
     }
 
-    func updateState(service: ServiceState, queue: QueueActivityState) {
+    func updateState(service: ServiceState, queue: QueueActivityState, stepProgress: StepProgressSnapshot? = nil) {
         self.serviceState = service
         self.queueState = queue
+        self.lastStepProgress = stepProgress
 
-        let combinedSummary = statusSummary(service: service, queue: queue)
+        let combinedSummary = statusSummary(service: service, queue: queue, stepProgress: stepProgress)
         statusMenuItem.title = combinedSummary
 
         switch service {
@@ -157,12 +167,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         renderIcon(dotAlpha: 1.0)
     }
 
-    func updateMetrics(snapshot: ResourceSnapshot?, lanURL: String?) {
+    func updateMetrics(snapshot: ResourceSnapshot?, lanURL: String?, residentModels: [ResidentModelInfo] = []) {
         self.lastSnapshot = snapshot
         self.lastLANURL = lanURL
+        self.lastResidentModels = residentModels
 
         if let snap = snapshot, snap.totalPhysicalBytes > 0 {
-            memoryView.update(snapshot: snap)
+            let isBusy: Bool
+            if case .busy = queueState { isBusy = true } else { isBusy = false }
+            memoryView.update(snapshot: snap, residentModels: residentModels, isQueueBusy: isBusy)
             resourceMenuItem.isHidden = false
         } else {
             resourceMenuItem.isHidden = true
@@ -221,7 +234,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func statusSummary(service: ServiceState, queue: QueueActivityState) -> String {
+    private func statusSummary(service: ServiceState, queue: QueueActivityState, stepProgress: StepProgressSnapshot?) -> String {
+        if service.isHealthy, case .busy = queue, let step = stepProgress {
+            return L10n.t("生图中 · \(step.compactBadge)", "Generating · \(step.compactBadge)")
+        }
         if service.isHealthy, let queueText = queue.statusLabel {
             return queueText
         }
@@ -398,8 +414,13 @@ private final class MemoryStatusMenuView: NSView {
     private let statusLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
     private let barView = SegmentedMemoryBarView()
+    private let modelsLabel = NSTextField(labelWithString: "")
+    private let swapWarningDot = NSView()
+    private let swapWarningLabel = NSTextField(labelWithString: "")
     private var statusLeadingWithDot: NSLayoutConstraint?
     private var statusLeadingNoDot: NSLayoutConstraint?
+    private var swapTopToModels: NSLayoutConstraint?
+    private var swapTopToStatus: NSLayoutConstraint?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -438,17 +459,43 @@ private final class MemoryStatusMenuView: NSView {
         detailLabel.alignment = .right
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        modelsLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        modelsLabel.textColor = .secondaryLabelColor
+        modelsLabel.lineBreakMode = .byTruncatingTail
+        modelsLabel.translatesAutoresizingMaskIntoConstraints = false
+        modelsLabel.isHidden = true
+
+        swapWarningDot.wantsLayer = true
+        swapWarningDot.layer?.cornerRadius = 3
+        swapWarningDot.layer?.backgroundColor = NSColor.systemRed.cgColor
+        swapWarningDot.translatesAutoresizingMaskIntoConstraints = false
+        swapWarningDot.isHidden = true
+
+        swapWarningLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        swapWarningLabel.textColor = .systemOrange
+        swapWarningLabel.lineBreakMode = .byTruncatingTail
+        swapWarningLabel.translatesAutoresizingMaskIntoConstraints = false
+        swapWarningLabel.isHidden = true
+
         addSubview(primaryLabel)
         addSubview(totalLabel)
         addSubview(barView)
         addSubview(pressureDot)
         addSubview(statusLabel)
         addSubview(detailLabel)
+        addSubview(modelsLabel)
+        addSubview(swapWarningDot)
+        addSubview(swapWarningLabel)
 
         let withDot = statusLabel.leadingAnchor.constraint(equalTo: pressureDot.trailingAnchor, constant: 5)
         let noDot = statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
         self.statusLeadingWithDot = withDot
         self.statusLeadingNoDot = noDot
+
+        let swapToModels = swapWarningLabel.topAnchor.constraint(equalTo: modelsLabel.bottomAnchor, constant: 4)
+        let swapToStatus = swapWarningLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 4)
+        self.swapTopToModels = swapToModels
+        self.swapTopToStatus = swapToStatus
 
         NSLayoutConstraint.activate([
             primaryLabel.topAnchor.constraint(equalTo: topAnchor, constant: 4),
@@ -473,11 +520,24 @@ private final class MemoryStatusMenuView: NSView {
 
             detailLabel.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
             detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            detailLabel.leadingAnchor.constraint(greaterThanOrEqualTo: statusLabel.trailingAnchor, constant: 8)
+            detailLabel.leadingAnchor.constraint(greaterThanOrEqualTo: statusLabel.trailingAnchor, constant: 8),
+
+            modelsLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 4),
+            modelsLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            modelsLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+
+            swapWarningDot.centerYAnchor.constraint(equalTo: swapWarningLabel.centerYAnchor),
+            swapWarningDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            swapWarningDot.widthAnchor.constraint(equalToConstant: 6),
+            swapWarningDot.heightAnchor.constraint(equalToConstant: 6),
+
+            swapWarningLabel.leadingAnchor.constraint(equalTo: swapWarningDot.trailingAnchor, constant: 5),
+            swapWarningLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            swapToStatus
         ])
     }
 
-    func update(snapshot: ResourceSnapshot) {
+    func update(snapshot: ResourceSnapshot, residentModels: [ResidentModelInfo], isQueueBusy: Bool = false) {
         self.snapshot = snapshot
         let total = max(1, snapshot.totalPhysicalBytes)
         let backend = min(snapshot.backendBytes ?? 0, total)
@@ -532,6 +592,42 @@ private final class MemoryStatusMenuView: NSView {
             backendFraction: CGFloat(Double(backend) / Double(total)),
             pressure: snapshot.pressure
         )
+
+        let showModels = !residentModels.isEmpty
+        if showModels {
+            let summary = residentModels.prefix(2)
+                .map { "\($0.displayName) (\($0.formattedSize))" }
+                .joined(separator: " · ")
+            modelsLabel.stringValue = L10n.t("已载入：\(summary)", "Loaded: \(summary)")
+            modelsLabel.isHidden = false
+        } else {
+            modelsLabel.isHidden = true
+        }
+
+        let showSwap = snapshot.isSwapActivelyPressured || (isQueueBusy && snapshot.isSwapHigh)
+        if showSwap {
+            let swapStr = ResourceMetrics.formatBytes(snapshot.swapUsedBytes)
+            swapWarningLabel.stringValue = L10n.t(
+                "Swap 已用 \(swapStr) · 正在硬盘换页，出图会大幅变慢",
+                "Swap \(swapStr) · Heavy SSD paging slows generation"
+            )
+            swapWarningLabel.textColor = (snapshot.swapUsedBytes >= 10 * 1_073_741_824) ? .systemRed : .systemOrange
+            swapWarningDot.layer?.backgroundColor = swapWarningLabel.textColor?.cgColor
+            swapWarningLabel.isHidden = false
+            swapWarningDot.isHidden = false
+            swapTopToModels?.isActive = showModels
+            swapTopToStatus?.isActive = !showModels
+        } else {
+            swapWarningLabel.isHidden = true
+            swapWarningDot.isHidden = true
+        }
+
+        var targetHeight: CGFloat = 48
+        if showModels { targetHeight += 18 }
+        if showSwap { targetHeight += 18 }
+        if abs(frame.size.height - targetHeight) > 0.5 {
+            frame = NSRect(x: 0, y: 0, width: max(frame.size.width, 272), height: targetHeight)
+        }
     }
 }
 

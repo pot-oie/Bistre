@@ -79,6 +79,9 @@ final class PreferencesViewModel: ObservableObject {
     @Published var isPatchingLocale: Bool = false
     @Published var localeStatusMessage: String?
 
+    // Save feedback
+    @Published var saveFeedbackText: String?
+
     // Localization revision trigger
     @Published var l10nVersion: Int = 0
 
@@ -116,6 +119,7 @@ final class PreferencesViewModel: ObservableObject {
         validateRootPath()
         refreshLocaleStatus()
         loadYamlAsync()
+        saveFeedbackText = nil
         l10nVersion += 1
     }
 
@@ -779,17 +783,29 @@ struct PreferencesRootView: View {
     // MARK: - Footer Bar
 
     private var footerBar: some View {
-        HStack {
-            Button("Bistre v\(AboutWindowController.appVersionString)") {
-                model.onShowAbout?()
+        HStack(spacing: 10) {
+            if let feedback = model.saveFeedbackText {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.system(size: 12))
+                    Text(feedback)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .transition(.opacity)
+            } else {
+                Button("Bistre v\(AboutWindowController.appVersionString)") {
+                    model.onShowAbout?()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.tertiary)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.tertiary)
 
             Spacer()
 
-            Button(L10n.t("取消", "Cancel")) {
+            Button(L10n.t("关闭", "Close")) {
                 model.onCancel?()
             }
             .keyboardShortcut(.cancelAction)

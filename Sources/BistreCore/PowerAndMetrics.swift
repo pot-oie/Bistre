@@ -75,14 +75,31 @@ public struct ResourceSnapshot {
     public let peakBackendBytes: UInt64?
     public let systemUsedBytes: UInt64
     public let totalPhysicalBytes: UInt64
+    public let swapUsedBytes: UInt64
+    public let swapTotalBytes: UInt64
     public let pressure: MemoryPressureLevel
     public let caffeinateActive: Bool
+
+    /// Swap threshold (4 GB) above which Apple Silicon SSD paging noticeably degrades generation speed.
+    public static let highSwapThresholdBytes: UInt64 = 4 * 1_073_741_824
+
+    public var isSwapHigh: Bool {
+        swapUsedBytes >= Self.highSwapThresholdBytes
+    }
+
+    /// True only when Swap is high AND system memory pressure is actively elevated,
+    /// avoiding false alarms from stale historical Swap pages left over after idle recovery.
+    public var isSwapActivelyPressured: Bool {
+        isSwapHigh && pressure != .normal
+    }
 
     public init(
         backendBytes: UInt64?,
         peakBackendBytes: UInt64?,
         systemUsedBytes: UInt64,
         totalPhysicalBytes: UInt64,
+        swapUsedBytes: UInt64 = 0,
+        swapTotalBytes: UInt64 = 0,
         pressure: MemoryPressureLevel,
         caffeinateActive: Bool
     ) {
@@ -90,6 +107,8 @@ public struct ResourceSnapshot {
         self.peakBackendBytes = peakBackendBytes
         self.systemUsedBytes = systemUsedBytes
         self.totalPhysicalBytes = totalPhysicalBytes
+        self.swapUsedBytes = swapUsedBytes
+        self.swapTotalBytes = swapTotalBytes
         self.pressure = pressure
         self.caffeinateActive = caffeinateActive
     }
@@ -102,6 +121,9 @@ public struct ResourceSnapshot {
                 memStr += L10n.t(" (峰值 \(ResourceMetrics.formatBytes(peak)))", " (Peak \(ResourceMetrics.formatBytes(peak)))")
             }
             parts.append(memStr)
+        }
+        if isSwapActivelyPressured {
+            parts.append("Swap \(ResourceMetrics.formatBytes(swapUsedBytes))")
         }
         if !parts.isEmpty || pressure != .normal {
             parts.append(pressure.shortLabel)
@@ -159,6 +181,7 @@ public final class ResourceMetricsTracker {
 
         let total = ProcessInfo.processInfo.physicalMemory
         let systemUsed = ResourceMetrics.systemUsedMemoryBytes(totalPhysical: total)
+        let swap = ResourceMetrics.systemSwapUsageBytes()
         let pressure = ResourceMetrics.systemMemoryPressure()
 
         return ResourceSnapshot(
@@ -166,6 +189,8 @@ public final class ResourceMetricsTracker {
             peakBackendBytes: peakBytes > 0 ? peakBytes : nil,
             systemUsedBytes: systemUsed,
             totalPhysicalBytes: total,
+            swapUsedBytes: swap.used,
+            swapTotalBytes: swap.total,
             pressure: pressure,
             caffeinateActive: caffeinateActive
         )
@@ -265,6 +290,15 @@ public enum ResourceMetrics {
         let compressedPages = UInt64(vmStats.compressor_page_count)
         let used = (appPages + wiredPages + compressedPages) * pageSize
         return min(used, totalPhysical)
+    }
+
+    /// Reads macOS Swap usage via `sysctlbyname("vm.swapusage")` (microsecond kernel query).
+    public static func systemSwapUsageBytes() -> (used: UInt64, total: UInt64) {
+        var usage = xsw_usage()
+        var size = MemoryLayout<xsw_usage>.size
+        let res = sysctlbyname("vm.swapusage", &usage, &size, nil, 0)
+        guard res == 0 else { return (0, 0) }
+        return (usage.xsu_used, usage.xsu_total)
     }
 
     public static func systemMemoryPressure() -> MemoryPressureLevel {

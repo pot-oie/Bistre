@@ -85,3 +85,14 @@
 - **备份与还原**：首次应用前将原始 `zh-CN*.json`、`index.html` 与 `shell-shared-*.js` 备份至 `<invokeRoot>/.bistre_locale_backup/orig/`，支持一键无损还原并清理新增的 `zh*.json`。
 - **安全门禁解锁**：纯函数正则替换 `index.html` 中的 `var ready = ["en"];` 与 `shell-shared-*.js` 中的 `"zh-CN":{"translated":...}` 门禁。若未来 InvokeAI 前端结构变更导致未匹配到模式，安全跳过并返回结构化警告，绝不破坏前端资源。
 - **前端刷新与升级提示**：应用或还原后无需重启后端，显式提示并提供一键「立即强制刷新」（清理 `WKWebsiteDataStore` 缓存并重载）；InvokeAI 升级完成后，若此前已应用该补丁，提示用户可前往偏好设置重新应用。
+
+---
+
+## 9. 零轮询运行期遥测与 Swap 预警契约
+
+- **数据源**：通过 `RuntimeTelemetryParser` 直接从现有 `LogRingBuffer` 实时流纯函数解析常驻模型（`[MODEL CACHE] Loaded/Unloaded`）、tqdm 步数/步速（`s/it` / `it/s`）、显存预算不足（`VRAM budget ... short by ...`）与 MPS SDPA 溢出警告，**零额外 HTTP 轮询**。
+- **Swap 采样**：通过微秒级 `sysctlbyname("vm.swapusage")` 仅在菜单打开、控制台可见或生图队列繁忙（每 10 秒低频）时于 `.utility` 队列采样；阈值 `≥ 4 GB` 视为高 Swap。
+- **三层克制呈现**：
+  1. 主窗口右下角 `PerformanceToastView`（同次会话按 `dedupeKey` 去重，提供一键直达「引擎配置」与「实时日志」）；
+  2. 状态栏菜单动态展示生图步速、前 2 个最大常驻模型摘要与高 Swap 提示（正常态保持紧凑 48pt 高度）；
+  3. 控制台顶栏摘要顺带标注高 Swap，不改动高速 `NSTextView` 内核。

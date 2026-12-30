@@ -44,7 +44,7 @@ flowchart TB
         Proc["BackendProcessManager"]
         Updater["InvokeUpdater · AppUpdateChecker · SemVer"]
         Config["ConfigStore · InvokeYamlConfig · WebUILocalePatcher"]
-        Health["HealthMonitor · PowerAndMetrics · NetworkAndDiagnostics"]
+        Health["HealthMonitor · PowerAndMetrics · RuntimeTelemetryParser · Diagnostics"]
         Log["LogRingBuffer · L10n · UpdatePolicy"]
     end
 

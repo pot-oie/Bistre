@@ -19,6 +19,8 @@ final class AppCoordinator: NSObject {
             if state != oldValue {
                 if !state.isHealthy {
                     resetQueueActivity()
+                    telemetryTracker.resetAll()
+                    mainWindowController.dismissPerformanceWarningToast(animated: false)
                     metricsQueue.async { [weak self] in
                         self?.metricsTracker.reset()
                     }
@@ -32,6 +34,11 @@ final class AppCoordinator: NSObject {
     private var queueState: QueueActivityState = .idle {
         didSet {
             if queueState != oldValue {
+                if case .busy = queueState {
+                    // Keep step progress while busy
+                } else {
+                    telemetryTracker.clearStepProgress()
+                }
                 syncPowerAssertion()
                 syncHealthPollingCadence()
                 syncUIWithState()
@@ -43,6 +50,8 @@ final class AppCoordinator: NSObject {
     private var logSubscriptionId: UUID?
     private var shouldStopExternalOnQuit = false
     private weak var actualSizeMenuItem: NSMenuItem?
+    private let telemetryTracker = RuntimeTelemetryTracker()
+    private var lastBusySwapCheckAt: Date = .distantPast
     private let powerAssertion = PowerAssertionManager()
     private let metricsTracker = ResourceMetricsTracker()
     private let metricsQueue = DispatchQueue(label: "dev.bistre.app.metrics", qos: .utility)
@@ -207,6 +216,9 @@ final class AppCoordinator: NSObject {
         preferencesWindowController.onHardReloadWebUI = { [weak self] in
             self?.mainWindowController.hardReload()
         }
+        preferencesWindowController.isBackendActiveProvider = { [weak self] in
+            self?.state.isActive ?? false
+        }
 
         preferencesWindowController.onSettingsChanged = { [weak self] needsRestart in
             guard let self = self else { return }
@@ -227,6 +239,20 @@ final class AppCoordinator: NSObject {
         logSubscriptionId = logBuffer.subscribe { [weak self] chunk in
             guard let self = self else { return }
             let isInstalling = self.invokeUpdater.isUpdating
+            if self.state.isHealthy && !isInstalling {
+                let ingested = self.telemetryTracker.ingest(chunk: chunk)
+                if let warn = ingested.newWarning {
+                    self.presentPerformanceWarning(warn)
+                }
+                if let step = ingested.stepProgress {
+                    self.statusBarController.updateState(
+                        service: self.state,
+                        queue: self.queueState,
+                        stepProgress: step
+                    )
+                }
+                return
+            }
             guard self.state == .starting || isInstalling else { return }
             let lines = chunk
                 .components(separatedBy: .newlines)
@@ -449,6 +475,7 @@ final class AppCoordinator: NSObject {
     }
 
     private func promptGentleRestartAfterSettingsChange() {
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = L10n.t("配置已保存，需要重启 InvokeAI 生效", "Restart InvokeAI to Apply Changes")
@@ -618,7 +645,11 @@ final class AppCoordinator: NSObject {
     }
 
     private func syncUIWithState() {
-        statusBarController.updateState(service: state, queue: queueState)
+        statusBarController.updateState(
+            service: state,
+            queue: queueState,
+            stepProgress: telemetryTracker.currentStepProgress
+        )
         consoleWindowController.updateState(state)
         refreshResourceMetrics(force: false)
         switch state {
@@ -672,12 +703,19 @@ final class AppCoordinator: NSObject {
         healthMonitor.setInterval(interval)
     }
 
-    /// Samples memory & LAN metrics strictly on demand (when menu opens or console is visible)
+    /// Samples memory, Swap & LAN metrics on demand (menu open, console visible,
+    /// or low-frequency every 10s while generation queue is busy for proactive Swap alerts)
     /// on a dedicated background utility queue so the main thread is never blocked.
     private func refreshResourceMetrics(force: Bool = false) {
-        guard force || consoleWindowController.isPanelVisible else { return }
+        let isBusy: Bool
+        if case .busy = queueState { isBusy = true } else { isBusy = false }
+        let shouldCheckBusySwap = isBusy && Date().timeIntervalSince(lastBusySwapCheckAt) >= 10.0
+        guard force || consoleWindowController.isPanelVisible || shouldCheckBusySwap else { return }
         guard !isSamplingMetrics else { return }
         isSamplingMetrics = true
+        if shouldCheckBusySwap {
+            lastBusySwapCheckAt = Date()
+        }
 
         let managedPID = processManager.managedPID
         let isExternalHealthy: Bool
@@ -705,12 +743,33 @@ final class AppCoordinator: NSObject {
             } else {
                 lanURL = nil
             }
+            let models = self.telemetryTracker.topResidentModels
+            let swapWarn = self.telemetryTracker.checkSwapWarning(
+                swapUsedBytes: snapshot.swapUsedBytes,
+                isQueueBusy: isBusy,
+                pressure: snapshot.pressure
+            )
             DispatchQueue.main.async {
                 self.isSamplingMetrics = false
-                self.statusBarController.updateMetrics(snapshot: snapshot, lanURL: lanURL)
+                self.statusBarController.updateMetrics(snapshot: snapshot, lanURL: lanURL, residentModels: models)
                 self.consoleWindowController.updateMemorySummary(snapshot.consoleSummary)
+                if let warn = swapWarn {
+                    self.presentPerformanceWarning(warn)
+                }
             }
         }
+    }
+
+    private func presentPerformanceWarning(_ warning: PerformanceWarning) {
+        mainWindowController.showPerformanceWarningToast(
+            warning: warning,
+            onOpenConfig: { [weak self] in
+                self?.preferencesWindowController.showAndFocus(tab: .engineConfig)
+            },
+            onOpenLogs: { [weak self] in
+                self?.showConsoleWindow()
+            }
+        )
     }
 
     private var currentRunningInvokeVersion: String? {

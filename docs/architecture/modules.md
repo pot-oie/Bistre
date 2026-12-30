@@ -19,13 +19,14 @@
 | `BistreCore/` | `SemVer.swift` | 统一的语义化版本号比较工具（供 `InvokeUpdater` 与 `AppUpdateChecker` 共用） | 重复实现版本比较逻辑 |
 | `BistreCore/` | `HealthMonitor.swift` | 所有本地 HTTP/TCP 探测（健康检查、端口占用检测、队列状态查询）与响应 JSON 纯解析 | 直接操作进程启停 |
 | `BistreCore/` | `LogRingBuffer.swift` | 线程安全环形缓存（上限 5,000 行）、异步落盘至 `~/Library/Logs/Bistre/invokeai.log` 与运行期 10 MB 轮转、订阅者分发 | 在主线程执行磁盘写入 |
-| `BistreCore/` | `PowerAndMetrics.swift` | `IOPMAssertion` 防休眠、进程树 `ri_phys_footprint`（含 CPU + Metal/MPS）与峰值追踪、Mach `host_statistics64` 系统内存与压力 | 直接操作 UI 控件 |
+| `BistreCore/` | `PowerAndMetrics.swift` | `IOPMAssertion` 防休眠、进程树 `ri_phys_footprint`（含 CPU + Metal/MPS）与峰值追踪、Mach `host_statistics64` 系统内存与压力、`sysctl vm.swapusage` Swap 采样 | 直接操作 UI 控件 |
+| `BistreCore/` | `RuntimeTelemetryParser.swift` | 零网络开销的纯函数日志遥测解析器（常驻模型占用、tqdm 步数/步速、VRAM 缺口、MPS SDPA 注意力溢出）与有界会话去重追踪器 | 发起网络请求或依赖 AppKit/UI 层 |
 | `BistreCore/` | `NetworkAndDiagnostics.swift` | 纯文件系统最新出图发现、局域网 IP、macOS 系统 HTTP/SOCKS 代理读取与纯解析、`lsof` 端口占用溯源及纯解析、诊断报告构建 | 依赖 `NSPasteboard` 或 UI 控件 |
 | `BistreCore/` | `L10n.swift` | 中英文双语解析与热切换 | 依赖 UI 控制器 |
 | `Bistre/Web/` | `MainWebWindowController.swift` | `InvokeWebView` 右键菜单精简、双层启动遮罩与 SPA 渲染就绪探测、主窗口隐藏常驻、窗口尺寸与全屏状态记忆、缩放记忆与浮层百分比 HUD、去重主题应用 | 管理后端进程 |
 | `Bistre/Web/` | `WebViewBridge.swift` | `WKUIDelegate`、`WKNavigationDelegate`、`WKDownloadDelegate`、`WKScriptMessageHandler`、注入脚本与上传/导出目录独立记忆 | 依赖 InvokeAI 私有 React/CSS 类名 |
 | `Bistre/Web/` | `LoadingPageHTML.swift` / `OnboardingPageHTML.swift` | 无外部依赖的内联 HTML 模板（启动页、安装进度页、错误/端口冲突页、首次引导页） | 硬编码与用户主题冲突的固定背景色 |
-| `Bistre/UI/` | `NonactivatingPanel.swift` / `UpdateToastView.swift` / `UpdateWindowController.swift` | 通用 `.nonactivatingPanel` 浮窗基类、主窗口右下角毛玻璃应用内更新 Toast，以及居中 Sparkle 留白风格更新浮窗（统一单/双组件更新） | 包含业务逻辑 |
+| `Bistre/UI/` | `NonactivatingPanel.swift` / `UpdateToastView.swift` / `PerformanceToastView.swift` / `UpdateWindowController.swift` | 通用 `.nonactivatingPanel` 浮窗基类、主窗口右下角毛玻璃更新/性能预警 Toast，以及居中 Sparkle 留白风格更新浮窗 | 包含业务逻辑 |
 | `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` / `AboutWindowController.swift` | 主菜单栏与 Dock 菜单构建、AppKit 图片剪贴板写入、按需懒创建的原生留白风格「关于 Bistre」版本浮窗（遵循 [DESIGN.md](../DESIGN.md)） | 包含服务状态机逻辑 |
 | `Bistre/UI/` | `StatusBarController.swift` | 6 态矢量状态图标绘制、原生分段内存进度条视图（`menuWillOpen` 按需采样）、精简高频一级菜单与「工具与更新」二级菜单 | 在菜单项中混入冗余图标或 emoji |
 | `Bistre/UI/` | `ConsoleWindowController.swift` | 订阅 `LogRingBuffer`、浮窗位置/尺寸记忆、按日志级别着色、关键字实时过滤、实时内存摘要与一键复制诊断报告 | 保存全量无界日志副本 |

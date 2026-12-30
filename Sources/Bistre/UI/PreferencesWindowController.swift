@@ -7,10 +7,12 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     private let viewModel = PreferencesViewModel()
     private let panelWidth: CGFloat = 560
     private let panelHeight: CGFloat = 610
+    private var lastFeedbackToken: UUID?
 
     var onSettingsChanged: ((Bool) -> Void)?
     var onShowAbout: (() -> Void)?
     var onHardReloadWebUI: (() -> Void)?
+    var isBackendActiveProvider: (() -> Bool)?
 
     init() {
         let panel = NonactivatingPanel(
@@ -32,8 +34,22 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
         viewModel.hostWindow = panel
         viewModel.onSaveComplete = { [weak self] needsRestart in
-            self?.onSettingsChanged?(needsRestart)
-            self?.dismissPanel()
+            guard let self else { return }
+            let backendActive = self.isBackendActiveProvider?() ?? false
+            self.viewModel.saveFeedbackText = (needsRestart && !backendActive)
+                ? L10n.t("设置已保存（下次启动 InvokeAI 生效）", "Saved (applies on next start)")
+                : L10n.t("设置已保存", "Settings Saved")
+
+            let feedbackToken = UUID()
+            self.lastFeedbackToken = feedbackToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, self.lastFeedbackToken == feedbackToken else { return }
+                self.viewModel.saveFeedbackText = nil
+            }
+
+            DispatchQueue.main.async {
+                self.onSettingsChanged?(needsRestart && backendActive)
+            }
         }
         viewModel.onCancel = { [weak self] in
             self?.dismissPanel()
@@ -94,8 +110,11 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         viewModel.loadFromStore()
     }
 
-    func showAndFocus() {
+    func showAndFocus(tab: PreferencesTab? = nil) {
         viewModel.loadFromStore()
+        if let tab = tab {
+            viewModel.selectedTab = tab
+        }
         // Make the non-activating panel key without calling NSApp.activate(),
         // so SwiftUI controls respond reliably on first click while the background main window stays untouched.
         window?.orderFrontRegardless()
