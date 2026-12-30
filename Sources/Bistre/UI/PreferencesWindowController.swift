@@ -24,7 +24,6 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     private let saveButton = NSButton(title: "", target: nil, action: nil)
 
     var onSettingsChanged: ((Bool) -> Void)? // parameter: needsBackendRestart
-    private weak var returnFocusApp: NSRunningApplication?
 
     init() {
         let panel = NSPanel(
@@ -34,10 +33,11 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             defer: false
         )
         panel.title = L10n.t("Bistre 偏好设置", "Bistre Settings")
-        panel.isFloatingPanel = false
+        panel.isFloatingPanel = true
+        panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
-        panel.collectionBehavior = [.moveToActiveSpace]
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.center()
         panel.isReleasedWhenClosed = false
         super.init(window: panel)
@@ -249,17 +249,12 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     func showAndFocus() {
-        let frontApp = NSWorkspace.shared.frontmostApplication
-        if frontApp?.bundleIdentifier != Bundle.main.bundleIdentifier {
-            returnFocusApp = frontApp
-        } else {
-            returnFocusApp = nil
-        }
-
         refreshLocalization()
         loadValues()
-        // Order only this panel front without activating the whole app (keeps main window decoupled)
-        window?.makeKeyAndOrderFront(nil)
+        // Floating non-activating panel: appears reliably above any frontmost app
+        // without activating Bistre or pulling the background main window forward.
+        window?.orderFrontRegardless()
+        window?.makeKey()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -269,10 +264,6 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
 
     private func dismissPanel() {
         window?.orderOut(nil)
-        if let prev = returnFocusApp {
-            returnFocusApp = nil
-            prev.activate()
-        }
     }
 
     @objc private func handleBrowseRoot() {

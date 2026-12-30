@@ -23,7 +23,6 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     var onOpenTerminal: (() -> Void)?
     var onToggleService: (() -> Void)?
     var onRestartService: (() -> Void)?
-    private weak var returnFocusApp: NSRunningApplication?
 
     init(logBuffer: LogRingBuffer) {
         self.logBuffer = logBuffer
@@ -39,10 +38,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.titlebarAppearsTransparent = true
         panel.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
-        panel.isFloatingPanel = false
+        panel.isFloatingPanel = true
+        panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
-        panel.collectionBehavior = [.moveToActiveSpace]
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         if !panel.setFrameUsingName("BistreConsoleWindow") {
             panel.center()
@@ -240,21 +240,12 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     func showAndFocus() {
-        let frontApp = NSWorkspace.shared.frontmostApplication
-        if frontApp?.bundleIdentifier != Bundle.main.bundleIdentifier {
-            returnFocusApp = frontApp
-        } else {
-            returnFocusApp = nil
-        }
-        window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
+        window?.makeKey()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
-        if let prev = returnFocusApp {
-            returnFocusApp = nil
-            prev.activate()
-        }
         return false
     }
 
