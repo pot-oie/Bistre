@@ -1,6 +1,39 @@
+import Cocoa
 import Foundation
 
 enum LoadingPageHTML {
+    private static let cachedAppIconDataURI: String = {
+        guard let icon = NSApp.applicationIconImage else { return "" }
+        let size = NSSize(width: 160, height: 160)
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 160,
+            pixelsHigh: 160,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        guard let bitmap = rep else { return "" }
+        bitmap.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        icon.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return "" }
+        return "data:image/png;base64," + png.base64EncodedString()
+    }()
+
+    private static var appIconTag: String {
+        if !cachedAppIconDataURI.isEmpty {
+            return "<img class=\"app-icon\" src=\"\(cachedAppIconDataURI)\" alt=\"Bistre\" />"
+        }
+        return ""
+    }
+
     static func startingHTML(statusLine: String = L10n.t("正在启动本地推理引擎…", "Starting local InvokeAI engine…")) -> String {
         let escaped = escapeHTML(statusLine)
         let bg = ConfigStore.shared.savedThemeHex
@@ -33,18 +66,13 @@ enum LoadingPageHTML {
                 max-width: 520px;
                 padding: 36px 40px;
             }
-            .badge {
-                width: 60px;
-                height: 60px;
-                margin: 0 auto 20px;
-                border-radius: 15px;
-                background: #faf8f4;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+            .app-icon {
+                width: 84px;
+                height: 84px;
+                margin: 0 auto 18px;
+                display: block;
+                object-fit: contain;
             }
-            .badge svg { width: 34px; height: 34px; }
             h1 {
                 font-size: 20px;
                 font-weight: 600;
@@ -57,7 +85,7 @@ enum LoadingPageHTML {
                 margin-bottom: 24px;
                 min-height: 20px;
             }
-            .card .spinner {
+            .spinner {
                 width: 24px;
                 height: 24px;
                 border: 2.5px solid rgba(185, 113, 71, 0.22);
@@ -75,12 +103,7 @@ enum LoadingPageHTML {
         </head>
         <body>
             <div class="card">
-                <div class="badge">
-                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                        <rect x="3" y="3" width="18" height="18" rx="4.5" fill="none" stroke="#1d1e21" stroke-width="2.2"/>
-                        <circle cx="12" cy="12" r="3.4" fill="#b97147"/>
-                    </svg>
-                </div>
+                \(appIconTag)
                 <h1>\(heading)</h1>
                 <div class="spinner"></div>
                 <div id="status" class="status">\(escaped)</div>
@@ -204,18 +227,13 @@ enum LoadingPageHTML {
                 border-radius: 16px;
                 text-align: center;
             }
-            .badge {
-                width: 56px;
-                height: 56px;
-                margin: 0 auto 18px;
-                border-radius: 14px;
-                background: #faf8f4;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+            .app-icon {
+                width: 80px;
+                height: 80px;
+                margin: 0 auto 16px;
+                display: block;
+                object-fit: contain;
             }
-            .badge svg { width: 32px; height: 32px; }
             h1 { font-size: 19px; font-weight: 600; margin-bottom: 12px; }
             p { font-size: 13px; color: \(subFg); line-height: 1.65; white-space: pre-wrap; margin-bottom: 24px; }
             .actions { display: flex; gap: 10px; justify-content: center; }
@@ -240,12 +258,7 @@ enum LoadingPageHTML {
         </head>
         <body>
             <div class="card">
-                <div class="badge">
-                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                        <rect x="3" y="3" width="18" height="18" rx="4.5" fill="none" stroke="#1d1e21" stroke-width="2.2"/>
-                        <circle cx="12" cy="12" r="3.4" fill="#b97147"/>
-                    </svg>
-                </div>
+                \(appIconTag)
                 <h1>\(escapeHTML(title))</h1>
                 <p>\(escapeHTML(desc))</p>
                 <div class="actions">

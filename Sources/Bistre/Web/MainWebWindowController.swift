@@ -175,11 +175,13 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     func updateStartingStatus(_ status: String) {
         guard !hasLoadedApp else { return }
-        let escaped = status
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
+        let cleaned = LogRingBuffer.stripANSI(status)
+            .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
-        webView.evaluateJavaScript("var el = document.getElementById('status'); if (el) el.textContent = '\(escaped)';", completionHandler: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = try? JSONSerialization.data(withJSONObject: [cleaned]),
+              let jsonArray = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("var el = document.getElementById('status'); if (el) el.textContent = (\(jsonArray))[0];", completionHandler: nil)
     }
 
     func showErrorPage(title: String, detail: String, showPreferencesButton: Bool = false) {

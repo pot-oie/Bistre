@@ -50,6 +50,9 @@ final class BackendProcessManager {
 
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
+        env["NO_COLOR"] = "1"
+        env["FORCE_COLOR"] = "0"
+        env["TERM"] = "dumb"
         env["INVOKEAI_HOST"] = config.host
         env["INVOKEAI_PORT"] = String(config.port)
         env["PATH"] = "\(config.venvPath)/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"

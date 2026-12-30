@@ -52,7 +52,19 @@ final class LogRingBuffer {
         fileHandle?.seekToEndOfFile()
     }
 
-    func append(_ chunk: String) {
+    private static let ansiRegex = try? NSRegularExpression(
+        pattern: "\\x1B\\[[0-9;?]*[ -/]*[@-~]|\\x1B\\][^\\x07]*\\x07",
+        options: []
+    )
+
+    static func stripANSI(_ text: String) -> String {
+        guard text.contains("\u{001B}"), let regex = ansiRegex else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+    }
+
+    func append(_ rawChunk: String) {
+        let chunk = Self.stripANSI(rawChunk).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         guard !chunk.isEmpty else { return }
 
         // Persist asynchronously
