@@ -13,13 +13,26 @@ final class AppCoordinator: NSObject {
     private var state: ServiceState = .idle {
         didSet {
             if state != oldValue {
+                if !state.isHealthy {
+                    resetQueueActivity()
+                }
                 syncUIWithState()
             }
         }
     }
 
+    private var queueState: QueueActivityState = .idle {
+        didSet {
+            if queueState != oldValue {
+                syncUIWithState()
+            }
+        }
+    }
+
+    private var baselineCompletedCount: Int?
     private var logSubscriptionId: UUID?
     private var shouldStopExternalOnQuit = false
+    private weak var actualSizeMenuItem: NSMenuItem?
 
     override init() {
         let cfg = ConfigStore.shared
@@ -63,6 +76,10 @@ final class AppCoordinator: NSObject {
             self?.handleHealthProbe(result)
         }
 
+        healthMonitor.onQueueStatus = { [weak self] status in
+            self?.handleQueueStatus(status)
+        }
+
         systemEvents.onSystemWake = { [weak self] in
             self?.handleSystemWake()
         }
@@ -71,9 +88,17 @@ final class AppCoordinator: NSObject {
             self?.mainWindowController.toggleVisibility()
         }
 
+        mainWindowController.onWindowDidBecomeKey = { [weak self] in
+            self?.clearUnreadCompletion()
+        }
+        mainWindowController.onZoomChanged = { [weak self] percent in
+            self?.updateActualSizeMenuTitle(percent: percent)
+        }
+
         mainWindowController.bridge.onRequestRestart = { [weak self] in self?.restartService() }
         mainWindowController.bridge.onRequestOpenConsole = { [weak self] in self?.showConsoleWindow() }
         mainWindowController.bridge.onRequestOpenPreferences = { [weak self] in self?.showPreferences() }
+        mainWindowController.bridge.onRequestPickRootDir = { [weak self] in self?.pickRootDirectoryAndStart() }
 
         consoleWindowController.onOpenMainWindow = { [weak self] in self?.showMainWindow() }
         consoleWindowController.onOpenTerminal = { TerminalLauncher.openInteractiveTerminal() }
@@ -81,6 +106,7 @@ final class AppCoordinator: NSObject {
         consoleWindowController.onRestartService = { [weak self] in self?.restartService() }
 
         statusBarController.onOpenMainWindow = { [weak self] in self?.showMainWindow() }
+        statusBarController.onOpenInBrowser = { [weak self] in self?.openInDefaultBrowser() }
         statusBarController.onOpenConsole = { [weak self] in self?.showConsoleWindow() }
         statusBarController.onOpenTerminal = { TerminalLauncher.openInteractiveTerminal() }
         statusBarController.onToggleService = { [weak self] in self?.toggleService() }
@@ -247,6 +273,14 @@ final class AppCoordinator: NSObject {
 
         let cfg = ConfigStore.shared
 
+        // Friendly first-run onboarding if InvokeAI root is not configured yet
+        if !FileManager.default.isExecutableFile(atPath: cfg.invokeBinPath) {
+            state = .idle
+            logBuffer.appendSystem("未在 \(cfg.invokeRoot) 检测到 InvokeAI，已展示首次配置引导页。")
+            mainWindowController.showOnboardingPage(currentPath: cfg.invokeRoot)
+            return
+        }
+
         // Pre-flight port conflict diagnosis
         if healthMonitor.isPortListening(host: cfg.host, port: cfg.port) {
             healthMonitor.probeOnce { [weak self] result in
@@ -346,27 +380,104 @@ final class AppCoordinator: NSObject {
         }
     }
 
+    private func handleQueueStatus(_ status: QueueBusyStatus) {
+        if status.isBusy {
+            if case .busy = queueState {
+                // Already tracking this batch
+            } else {
+                baselineCompletedCount = status.completed
+            }
+            queueState = .busy(inProgress: status.inProgress, pending: status.pending)
+        } else {
+            if case .busy = queueState {
+                let delta = max(1, status.completed - (baselineCompletedCount ?? status.completed))
+                baselineCompletedCount = nil
+                if !mainWindowController.isFrontmostVisible {
+                    queueState = .completedUnread(count: delta)
+                    // Silent Dock badge only — strictly never calls requestUserAttention (no bounce)
+                    NSApp.dockTile.badgeLabel = "\(delta)"
+                } else {
+                    queueState = .idle
+                }
+            }
+        }
+    }
+
+    private func clearUnreadCompletion() {
+        if case .completedUnread = queueState {
+            queueState = .idle
+        }
+        if NSApp.dockTile.badgeLabel != nil {
+            NSApp.dockTile.badgeLabel = nil
+        }
+    }
+
+    private func resetQueueActivity() {
+        baselineCompletedCount = nil
+        if queueState != .idle {
+            queueState = .idle
+        }
+        if NSApp.dockTile.badgeLabel != nil {
+            NSApp.dockTile.badgeLabel = nil
+        }
+    }
+
+    private func pickRootDirectoryAndStart() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = L10n.t("请选择包含 .venv 的 InvokeAI 根目录", "Select your InvokeAI root directory containing .venv")
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self = self, response == .OK, let url = panel.url else { return }
+            let binPath = "\(url.path)/.venv/bin/invokeai-web"
+            if FileManager.default.isExecutableFile(atPath: binPath) {
+                ConfigStore.shared.invokeRoot = url.path
+                self.logBuffer.updateLogFilePath(ConfigStore.shared.logFilePath)
+                self.startService()
+            } else {
+                let alert = NSAlert()
+                alert.messageText = L10n.t("未检测到 InvokeAI 环境", "InvokeAI Not Found")
+                alert.informativeText = L10n.t(
+                    "所选目录下未找到 .venv/bin/invokeai-web，请重新选择正确的 InvokeAI 根目录。",
+                    "Could not find .venv/bin/invokeai-web inside the selected folder."
+                )
+                alert.addButton(withTitle: L10n.t("好的", "OK"))
+                alert.runModal()
+            }
+        }
+        if let win = mainWindowController.window {
+            panel.beginSheetModal(for: win, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
+        }
+    }
+
     private func syncUIWithState() {
-        statusBarController.updateState(state)
+        statusBarController.updateState(service: state, queue: queueState)
         consoleWindowController.updateState(state)
         switch state {
         case .running(_, let v), .externalAttached(let v):
             mainWindowController.window?.title = v.map { "Bistre · InvokeAI v\($0)" } ?? "Bistre"
         case .starting:
-            mainWindowController.window?.title = "Bistre — 正在启动…"
+            mainWindowController.window?.title = L10n.t("Bistre — 正在启动…", "Bistre — Starting…")
         case .stopping:
-            mainWindowController.window?.title = "Bistre — 正在停止…"
+            mainWindowController.window?.title = L10n.t("Bistre — 正在停止…", "Bistre — Stopping…")
         case .idle:
-            mainWindowController.window?.title = "Bistre — 已停止"
+            mainWindowController.window?.title = L10n.t("Bistre — 已停止", "Bistre — Stopped")
         case .portConflict(let p):
-            mainWindowController.window?.title = "Bistre — 端口 \(p) 冲突"
+            mainWindowController.window?.title = L10n.t("Bistre — 端口 \(p) 冲突", "Bistre — Port \(p) Conflict")
         case .crashed:
-            mainWindowController.window?.title = "Bistre — 服务异常"
+            mainWindowController.window?.title = L10n.t("Bistre — 服务异常", "Bistre — Error")
         }
     }
 
     // MARK: - Window & Utility Actions
-    @objc func showMainWindow() { mainWindowController.showAndFocus() }
+    @objc func showMainWindow() {
+        clearUnreadCompletion()
+        mainWindowController.showAndFocus()
+    }
+    @objc func openInDefaultBrowser() { NSWorkspace.shared.open(ConfigStore.shared.baseURL) }
     @objc func showConsoleWindow() { consoleWindowController.showAndFocus() }
     @objc func showPreferences() { preferencesWindowController.showAndFocus() }
     @objc func openTerminal() { TerminalLauncher.openInteractiveTerminal() }
@@ -449,7 +560,10 @@ final class AppCoordinator: NSObject {
         viewMenu.addItem(.separator())
         viewMenu.addItem(makeMenuItem(L10n.t("放大", "Zoom In"), action: #selector(zoomIn), key: "+"))
         viewMenu.addItem(makeMenuItem(L10n.t("缩小", "Zoom Out"), action: #selector(zoomOut), key: "-"))
-        viewMenu.addItem(makeMenuItem(L10n.t("实际大小", "Actual Size"), action: #selector(resetZoom), key: "0"))
+        let actualSize = makeMenuItem("", action: #selector(resetZoom), key: "0")
+        actualSizeMenuItem = actualSize
+        updateActualSizeMenuTitle(percent: mainWindowController.currentZoomPercent)
+        viewMenu.addItem(actualSize)
         viewMenu.addItem(.separator())
         let fullScreen = NSMenuItem(title: L10n.t("进入全屏", "Toggle Full Screen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]
@@ -460,6 +574,7 @@ final class AppCoordinator: NSObject {
         // 4. Service Menu
         let serviceItem = NSMenuItem()
         let serviceMenu = NSMenu(title: L10n.t("服务", "Backend"))
+        serviceMenu.addItem(makeMenuItem(L10n.t("在默认浏览器中打开", "Open in Default Browser"), action: #selector(openInDefaultBrowser)))
         serviceMenu.addItem(makeMenuItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(showConsoleWindow), key: "l"))
         serviceMenu.addItem(makeMenuItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(openTerminal), key: "t"))
         serviceMenu.addItem(.separator())
@@ -482,6 +597,14 @@ final class AppCoordinator: NSObject {
 
         NSApp.windowsMenu = windowMenu
         return mainMenu
+    }
+
+    private func updateActualSizeMenuTitle(percent: Int) {
+        if percent == 100 {
+            actualSizeMenuItem?.title = L10n.t("实际大小", "Actual Size")
+        } else {
+            actualSizeMenuItem?.title = L10n.t("实际大小 (\(percent)%)", "Actual Size (\(percent)%)")
+        }
     }
 
     private func makeMenuItem(_ title: String, action: Selector, key: String = "") -> NSMenuItem {

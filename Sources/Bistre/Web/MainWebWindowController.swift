@@ -36,7 +36,14 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     let bridge = WebViewBridge()
 
     private var hasLoadedApp = false
-    private var currentZoom: CGFloat = 1.0
+    private var currentZoom: CGFloat = CGFloat(ConfigStore.shared.webPageZoom)
+
+    var onWindowDidBecomeKey: (() -> Void)?
+    var onZoomChanged: ((Int) -> Void)?
+
+    var currentZoomPercent: Int {
+        Int((currentZoom * 100).rounded())
+    }
 
     init() {
         let config = WKWebViewConfiguration()
@@ -51,6 +58,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         webView.allowsMagnification = false
         webView.setValue(false, forKey: "drawsBackground")
         webView.isInspectable = ConfigStore.shared.webInspectorEnabled
+        webView.pageZoom = CGFloat(ConfigStore.shared.webPageZoom)
         self.webView = webView
 
         let window = NSWindow(
@@ -81,6 +89,10 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         bridge.hostWindow = window
         bridge.onThemeChanged = { [weak self] color, hex, isDark in
             self?.applyTheme(color: color, hex: hex, isDark: isDark)
+        }
+        bridge.onDidFinishNavigation = { [weak self] in
+            guard let self = self else { return }
+            self.webView.pageZoom = self.currentZoom
         }
         webView.uiDelegate = bridge
         webView.navigationDelegate = bridge
@@ -127,6 +139,15 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         return false
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        onWindowDidBecomeKey?()
+    }
+
+    var isFrontmostVisible: Bool {
+        guard let window = window else { return false }
+        return NSApp.isActive && window.isVisible && !window.isMiniaturized
+    }
+
     func showAndFocus() {
         guard let window = window else { return }
         if window.isMiniaturized {
@@ -169,11 +190,17 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    func showOnboardingPage(currentPath: String) {
+        hasLoadedApp = false
+        webView.loadHTMLString(LoadingPageHTML.onboardingHTML(currentPath: currentPath), baseURL: nil)
+    }
+
     func loadInvokeAppIfNeeded(force: Bool = false) {
         if hasLoadedApp && !force {
             return
         }
         hasLoadedApp = true
+        webView.pageZoom = currentZoom
         let request = URLRequest(url: ConfigStore.shared.baseURL)
         webView.load(request)
     }
@@ -195,18 +222,23 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func zoomIn() {
-        currentZoom = min(2.0, currentZoom + 0.1)
-        webView.pageZoom = currentZoom
+        applyZoom(min(2.0, currentZoom + 0.1))
     }
 
     func zoomOut() {
-        currentZoom = max(0.6, currentZoom - 0.1)
-        webView.pageZoom = currentZoom
+        applyZoom(max(0.6, currentZoom - 0.1))
     }
 
     func resetZoom() {
-        currentZoom = 1.0
-        webView.pageZoom = 1.0
+        applyZoom(1.0)
+    }
+
+    private func applyZoom(_ zoom: CGFloat) {
+        let rounded = (zoom * 10).rounded() / 10
+        currentZoom = rounded
+        ConfigStore.shared.webPageZoom = Double(rounded)
+        webView.pageZoom = rounded
+        onZoomChanged?(currentZoomPercent)
     }
 
     func setWebInspectorEnabled(_ enabled: Bool) {

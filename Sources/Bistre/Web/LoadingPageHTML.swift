@@ -163,6 +163,101 @@ enum LoadingPageHTML {
         """
     }
 
+    static func onboardingHTML(currentPath: String) -> String {
+        let bg = ConfigStore.shared.savedThemeHex
+        let isDark = ConfigStore.shared.savedThemeIsDark
+        let fg = isDark ? "#e6e8ef" : "#1c1e26"
+        let subFg = isDark ? "#9aa0b0" : "#5a6070"
+        let cardBg = isDark ? "rgba(28, 30, 36, 0.92)" : "rgba(255, 255, 255, 0.92)"
+        let border = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.08)"
+        let langAttr = L10n.isChinese ? "zh-CN" : "en"
+        let title = L10n.t("欢迎使用 Bistre", "Welcome to Bistre")
+        let desc = L10n.t(
+            "未在默认路径检测到 InvokeAI 环境：\n\(currentPath)\n\n请选择你本地存放 InvokeAI（包含 .venv）的根目录即可开始使用。",
+            "No InvokeAI installation was found at the default path:\n\(currentPath)\n\nSelect your local InvokeAI root folder (containing .venv) to get started."
+        )
+        let pickBtn = L10n.t("选择 InvokeAI 目录…", "Choose InvokeAI Folder…")
+        let prefsBtn = L10n.t("打开偏好设置", "Open Settings")
+        return """
+        <!DOCTYPE html>
+        <html lang="\(langAttr)">
+        <head>
+        <meta charset="utf-8">
+        <style>
+            :root { color-scheme: \(isDark ? "dark" : "light"); }
+            * { box-sizing: border-box; margin: 0; padding: 0; }
+            body {
+                background: \(bg);
+                color: \(fg);
+                font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+                height: 100vh;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                user-select: none;
+            }
+            .card {
+                max-width: 500px;
+                padding: 36px 40px;
+                background: \(cardBg);
+                border: 1px solid \(border);
+                border-radius: 16px;
+                text-align: center;
+            }
+            .badge {
+                width: 56px;
+                height: 56px;
+                margin: 0 auto 18px;
+                border-radius: 14px;
+                background: #faf8f4;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+            }
+            .badge svg { width: 32px; height: 32px; }
+            h1 { font-size: 19px; font-weight: 600; margin-bottom: 12px; }
+            p { font-size: 13px; color: \(subFg); line-height: 1.65; white-space: pre-wrap; margin-bottom: 24px; }
+            .actions { display: flex; gap: 10px; justify-content: center; }
+            button {
+                appearance: none;
+                border: 1px solid \(border);
+                background: transparent;
+                color: \(fg);
+                padding: 9px 16px;
+                border-radius: 8px;
+                font-size: 13px;
+                cursor: pointer;
+            }
+            button.primary {
+                background: #b97147;
+                color: #faf8f4;
+                border-color: #b97147;
+                font-weight: 600;
+            }
+            button:hover { opacity: 0.9; }
+        </style>
+        </head>
+        <body>
+            <div class="card">
+                <div class="badge">
+                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <rect x="3" y="3" width="18" height="18" rx="4.5" fill="none" stroke="#1d1e21" stroke-width="2.2"/>
+                        <circle cx="12" cy="12" r="3.4" fill="#b97147"/>
+                    </svg>
+                </div>
+                <h1>\(escapeHTML(title))</h1>
+                <p>\(escapeHTML(desc))</p>
+                <div class="actions">
+                    <button class="primary" onclick="window.webkit.messageHandlers.invokeNative.postMessage({action:'pickRootDir'})">\(escapeHTML(pickBtn))</button>
+                    <button onclick="window.webkit.messageHandlers.invokeNative.postMessage({action:'openPrefs'})">\(escapeHTML(prefsBtn))</button>
+                </div>
+            </div>
+        </body>
+        </html>
+        """
+    }
+
     private static func escapeHTML(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")

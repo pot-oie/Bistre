@@ -33,6 +33,7 @@ final class ConfigStore {
         static let smartQuitProtection = "invoke.smartQuitProtection"
         static let compactTitlebar = "invoke.compactTitlebar"
         static let globalHotkeyEnabled = "invoke.globalHotkeyEnabled"
+        static let webPageZoom = "invoke.webPageZoom"
         static let themeHex = "invoke.themeBgHex"
         static let themeIsDark = "invoke.themeIsDark"
     }
@@ -113,6 +114,18 @@ final class ConfigStore {
             return defaults.bool(forKey: Keys.globalHotkeyEnabled)
         }
         set { defaults.set(newValue, forKey: Keys.globalHotkeyEnabled) }
+    }
+
+    var webPageZoom: Double {
+        get {
+            let stored = defaults.double(forKey: Keys.webPageZoom)
+            if stored < 0.6 || stored > 2.0 { return 1.0 }
+            return stored
+        }
+        set {
+            let clamped = min(2.0, max(0.6, newValue))
+            defaults.set(clamped, forKey: Keys.webPageZoom)
+        }
     }
 
     var savedThemeHex: String {

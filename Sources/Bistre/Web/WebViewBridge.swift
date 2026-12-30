@@ -7,6 +7,8 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
     var onRequestRestart: (() -> Void)?
     var onRequestOpenConsole: (() -> Void)?
     var onRequestOpenPreferences: (() -> Void)?
+    var onRequestPickRootDir: (() -> Void)?
+    var onDidFinishNavigation: (() -> Void)?
     var onThemeChanged: ((NSColor, String, Bool) -> Void)?
     weak var hostWindow: NSWindow?
 
@@ -160,6 +162,8 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
             onRequestOpenConsole?()
         case "openPrefs":
             onRequestOpenPreferences?()
+        case "pickRootDir":
+            onRequestPickRootDir?()
         case "themeChanged":
             guard let r = body["r"] as? Double,
                   let g = body["g"] as? Double,
@@ -332,6 +336,10 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
             return
         }
         decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        onDidFinishNavigation?()
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {

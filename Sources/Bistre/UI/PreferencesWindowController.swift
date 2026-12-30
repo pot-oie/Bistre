@@ -1,6 +1,6 @@
 import Cocoa
 
-final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate {
+final class PreferencesWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private let rootLabel = NSTextField(labelWithString: "")
     private let rootPathField = NSTextField()
     private let browseBtn = NSButton(title: "", target: nil, action: nil)
@@ -24,18 +24,24 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
     private let saveButton = NSButton(title: "", target: nil, action: nil)
 
     var onSettingsChanged: ((Bool) -> Void)? // parameter: needsBackendRestart
+    private weak var returnFocusApp: NSRunningApplication?
 
     init() {
-        let window = NSWindow(
+        let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 466),
-            styleMask: [.titled, .closable],
+            styleMask: [.titled, .closable, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        window.title = L10n.t("Bistre 偏好设置", "Bistre Settings")
-        window.center()
-        window.isReleasedWhenClosed = false
-        super.init(window: window)
+        panel.title = L10n.t("Bistre 偏好设置", "Bistre Settings")
+        panel.isFloatingPanel = false
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.collectionBehavior = [.moveToActiveSpace]
+        panel.center()
+        panel.isReleasedWhenClosed = false
+        super.init(window: panel)
+        panel.delegate = self
         setupUI()
         refreshLocalization()
         loadValues()
@@ -243,11 +249,30 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
     }
 
     func showAndFocus() {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        if frontApp?.bundleIdentifier != Bundle.main.bundleIdentifier {
+            returnFocusApp = frontApp
+        } else {
+            returnFocusApp = nil
+        }
+
         refreshLocalization()
         loadValues()
-        showWindow(nil)
+        // Order only this panel front without activating the whole app (keeps main window decoupled)
         window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        dismissPanel()
+        return false
+    }
+
+    private func dismissPanel() {
+        window?.orderOut(nil)
+        if let prev = returnFocusApp {
+            returnFocusApp = nil
+            prev.activate()
+        }
     }
 
     @objc private func handleBrowseRoot() {
@@ -256,14 +281,21 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = URL(fileURLWithPath: rootPathField.stringValue)
-        if panel.runModal() == .OK, let url = panel.url {
+        if let win = window {
+            panel.beginSheetModal(for: win) { [weak self] response in
+                if response == .OK, let url = panel.url {
+                    self?.rootPathField.stringValue = url.path
+                    self?.validateRootPath()
+                }
+            }
+        } else if panel.runModal() == .OK, let url = panel.url {
             rootPathField.stringValue = url.path
             validateRootPath()
         }
     }
 
     @objc private func handleCancel() {
-        window?.orderOut(nil)
+        dismissPanel()
     }
 
     @objc private func handleSave() {
@@ -299,6 +331,6 @@ final class PreferencesWindowController: NSWindowController, NSTextFieldDelegate
 
         let needsRestart = (cfg.invokeRoot != oldRoot) || (cfg.port != oldPort) || (cfg.extraLaunchArgs != oldArgs)
         onSettingsChanged?(needsRestart)
-        window?.orderOut(nil)
+        dismissPanel()
     }
 }

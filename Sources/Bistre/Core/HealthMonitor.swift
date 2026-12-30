@@ -59,9 +59,30 @@ struct HealthProbeResult {
     let version: String?
 }
 
+enum QueueActivityState: Equatable {
+    case idle
+    case busy(inProgress: Int, pending: Int)
+    case completedUnread(count: Int)
+
+    var statusLabel: String? {
+        switch self {
+        case .idle:
+            return nil
+        case .busy(let inProgress, let pending):
+            if pending > 0 {
+                return L10n.t("生图进行中 · \(inProgress) 运行 / \(pending) 排队", "Generating · \(inProgress) active / \(pending) queued")
+            }
+            return L10n.t("生图进行中 · \(inProgress) 运行", "Generating · \(inProgress) active")
+        case .completedUnread(let count):
+            return L10n.t("已完成 \(count) 项（待查看）", "Completed \(count) (Unread)")
+        }
+    }
+}
+
 struct QueueBusyStatus {
     let inProgress: Int
     let pending: Int
+    let completed: Int
     var isBusy: Bool { inProgress > 0 || pending > 0 }
 }
 
@@ -69,6 +90,7 @@ final class HealthMonitor {
     private var timer: Timer?
     private let session: URLSession
     var onProbeResult: ((HealthProbeResult) -> Void)?
+    var onQueueStatus: ((QueueBusyStatus) -> Void)?
 
     init() {
         let cfg = URLSessionConfiguration.ephemeral
@@ -77,12 +99,20 @@ final class HealthMonitor {
         self.session = URLSession(configuration: cfg)
     }
 
-    func start(interval: TimeInterval = 1.5) {
+    func start(interval: TimeInterval = 1.8) {
         stop()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.probeOnce { result in
                 DispatchQueue.main.async {
                     self?.onProbeResult?(result)
+                }
+                if result.isHealthy {
+                    self?.probeQueueAsync { status in
+                        guard let status = status else { return }
+                        DispatchQueue.main.async {
+                            self?.onQueueStatus?(status)
+                        }
+                    }
                 }
             }
         }
@@ -160,31 +190,38 @@ final class HealthMonitor {
         return result == 0
     }
 
-    /// Queries InvokeAI queue status synchronously (bounded to 1s) to protect active generation jobs on quit.
-    /// Gracefully returns nil if endpoint is unavailable or changed in a future InvokeAI release.
-    func fetchQueueBusyStatusSync(timeout: TimeInterval = 1.0) -> QueueBusyStatus? {
-        let semaphore = DispatchSemaphore(value: 0)
-        var status: QueueBusyStatus?
-
+    func probeQueueAsync(completion: @escaping (QueueBusyStatus?) -> Void) {
         var req = URLRequest(url: ConfigStore.shared.queueStatusURL)
         req.httpMethod = "GET"
-        req.timeoutInterval = timeout
+        req.timeoutInterval = 1.0
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
 
         session.dataTask(with: req) { data, response, error in
-            defer { semaphore.signal() }
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
                   let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let queue = json["queue"] as? [String: Any] else { return }
-
+                  let queue = json["queue"] as? [String: Any] else {
+                completion(nil)
+                return
+            }
             let inProgress = queue["in_progress"] as? Int ?? 0
             let pending = queue["pending"] as? Int ?? 0
-            status = QueueBusyStatus(inProgress: inProgress, pending: pending)
+            let completed = queue["completed"] as? Int ?? 0
+            completion(QueueBusyStatus(inProgress: inProgress, pending: pending, completed: completed))
         }.resume()
+    }
 
+    /// Queries InvokeAI queue status synchronously (bounded to 1s) to protect active generation jobs on quit.
+    /// Gracefully returns nil if endpoint is unavailable or changed in a future InvokeAI release.
+    func fetchQueueBusyStatusSync(timeout: TimeInterval = 1.0) -> QueueBusyStatus? {
+        let semaphore = DispatchSemaphore(value: 0)
+        var status: QueueBusyStatus?
+        probeQueueAsync { result in
+            status = result
+            semaphore.signal()
+        }
         _ = semaphore.wait(timeout: .now() + timeout)
         return status
     }

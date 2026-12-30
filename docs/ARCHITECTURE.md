@@ -110,9 +110,18 @@ stateDiagram-v2
 | :--- | :--- | :--- |
 | `restart` | — | Trigger backend restart from diagnostic page |
 | `openConsole` | — | Open live log console |
-| `openPrefs` | — | Open Preferences (e.g. from port conflict page) |
+| `openPrefs` | — | Open Preferences (e.g. from port conflict or onboarding page) |
+| `pickRootDir` | — | Open folder picker from first-run onboarding page |
 | `themeChanged` | `r`, `g`, `b` (0..1), `hex`, `isDark` | Sync frontend theme color to native window & titlebar |
 | `saveBlob` | `filename`, `base64` | Save frontend `blob:` canvas exports via native `NSSavePanel` |
+
+### 5.2 Queue Activity & Non-Intrusive Completion Signals
+- `ServiceState` stays strictly focused on backend process health; generation progress is tracked independently via `QueueActivityState` (`idle`, `busy(inProgress, pending)`, `completedUnread(count)`).
+- Menu bar 18×18pt signal dot maps 6 states: stopped (42% frame, no dot), starting/stopping (amber breathing), running idle (green steady), generating (sky blue breathing), completed unread (Bistre caramel gold steady), error/conflict (coral red steady).
+- Silent Dock badge (`NSApp.dockTile.badgeLabel`) shows finished count only when the main window is not frontmost, never calls `requestUserAttention` (no bouncing), and clears automatically when the main window becomes key.
+
+### 5.3 Decoupled Auxiliary Panels
+- `PreferencesWindowController` and `ConsoleWindowController` use `.nonactivatingPanel` `NSPanel` windows and track `returnFocusApp`, ensuring opening or closing them from the menu bar never pulls the background main window forward.
 
 ### 5.2 Process Group Cleanup & External Boundary
 - Managed backends are placed in their own POSIX process group (`setpgid`) and terminated via `killpg(pgid, SIGTERM)` (with a 5 s `SIGKILL` fallback) so PyTorch/MPS workers never leak.

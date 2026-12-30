@@ -1,6 +1,6 @@
 import Cocoa
 
-final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
+final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate {
     private let logBuffer: LogRingBuffer
     private var subscriptionId: UUID?
 
@@ -23,28 +23,34 @@ final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
     var onOpenTerminal: (() -> Void)?
     var onToggleService: (() -> Void)?
     var onRestartService: (() -> Void)?
+    private weak var returnFocusApp: NSRunningApplication?
 
     init(logBuffer: LogRingBuffer) {
         self.logBuffer = logBuffer
 
-        let window = NSWindow(
+        let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        window.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
-        window.minSize = NSSize(width: 680, height: 380)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.titlebarAppearsTransparent = true
-        window.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
-        window.isReleasedWhenClosed = false
-        if !window.setFrameUsingName("BistreConsoleWindow") {
-            window.center()
+        panel.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
+        panel.minSize = NSSize(width: 680, height: 380)
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.titlebarAppearsTransparent = true
+        panel.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
+        panel.isFloatingPanel = false
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.collectionBehavior = [.moveToActiveSpace]
+        panel.isReleasedWhenClosed = false
+        if !panel.setFrameUsingName("BistreConsoleWindow") {
+            panel.center()
         }
-        window.setFrameAutosaveName("BistreConsoleWindow")
+        panel.setFrameAutosaveName("BistreConsoleWindow")
 
-        super.init(window: window)
+        super.init(window: panel)
+        panel.delegate = self
         setupUI()
         bindLogBuffer()
     }
@@ -234,9 +240,22 @@ final class ConsoleWindowController: NSWindowController, NSSearchFieldDelegate {
     }
 
     func showAndFocus() {
-        showWindow(nil)
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        if frontApp?.bundleIdentifier != Bundle.main.bundleIdentifier {
+            returnFocusApp = frontApp
+        } else {
+            returnFocusApp = nil
+        }
         window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.orderOut(nil)
+        if let prev = returnFocusApp {
+            returnFocusApp = nil
+            prev.activate()
+        }
+        return false
     }
 
     private func renderFullSnapshot() {
