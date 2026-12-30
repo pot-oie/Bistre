@@ -267,8 +267,8 @@ final class InvokeInstallFlow {
             let alert = NSAlert()
             alert.messageText = L10n.t("InvokeAI 当前正在生图", "InvokeAI Jobs Are Running")
             alert.informativeText = L10n.t(
-                "当前有 \(inProgress) 个进行中、\(pending) 个排队中的任务。立即更新将停止后台服务并中断当前任务，确定继续吗？",
-                "There are \(inProgress) active and \(pending) queued jobs. Updating now will stop the backend. Continue?"
+                "当前有 \(inProgress) 个进行中、\(pending) 个排队中的任务。立即更新将停止 InvokeAI 并中断当前任务，确定继续吗？",
+                "There are \(inProgress) active and \(pending) queued jobs. Updating now will stop InvokeAI. Continue?"
             )
             alert.addButton(withTitle: L10n.t("停止任务并更新", "Stop Jobs & Update"))
             alert.addButton(withTitle: L10n.t("取消", "Cancel"))
@@ -303,6 +303,17 @@ final class InvokeInstallFlow {
                     guard let self = self else { return }
                     switch outcome {
                     case .succeeded:
+                        if ConfigStore.shared.didApplyZhCNLocalePatch {
+                            let tip = NSAlert()
+                            tip.alertStyle = .informational
+                            tip.messageText = L10n.t("InvokeAI 已更新", "InvokeAI Updated")
+                            tip.informativeText = L10n.t(
+                                "你此前应用过增强简体中文界面补丁。升级可能会覆盖前端语言文件，如需继续使用增强中文，请前往「偏好设置 → 高级」重新应用。",
+                                "You previously applied the enhanced zh-CN WebUI patch. Upgrades overwrite frontend locales; you can reapply it in Settings → Advanced."
+                            )
+                            tip.addButton(withTitle: L10n.t("知道了", "OK"))
+                            tip.runModal()
+                        }
                         self.onStartService?()
                     case .cancelled:
                         self.mainWindowController.showErrorPage(

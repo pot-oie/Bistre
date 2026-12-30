@@ -204,6 +204,9 @@ final class AppCoordinator: NSObject {
         preferencesWindowController.onShowAbout = { [weak self] in
             self?.showAbout()
         }
+        preferencesWindowController.onHardReloadWebUI = { [weak self] in
+            self?.mainWindowController.hardReload()
+        }
 
         preferencesWindowController.onSettingsChanged = { [weak self] needsRestart in
             guard let self = self else { return }
@@ -216,8 +219,8 @@ final class AppCoordinator: NSObject {
             self.updateScheduler.handleSettingsChanged()
             self.rebuildMenusAndLocalization()
             self.syncUIWithState()
-            if needsRestart {
-                self.restartService()
+            if needsRestart && self.state.isActive {
+                self.promptGentleRestartAfterSettingsChange()
             }
         }
 
@@ -311,8 +314,8 @@ final class AppCoordinator: NSObject {
                 let alert = NSAlert()
                 alert.messageText = L10n.t("InvokeAI 仍有未完成的任务", "Active InvokeAI Jobs Running")
                 alert.informativeText = L10n.t(
-                    "当前有 \(queue.inProgress) 个进行中、\(queue.pending) 个排队中的生成任务。退出应用将中断后台服务，确定要继续退出吗？",
-                    "There are \(queue.inProgress) in-progress and \(queue.pending) pending jobs. Quitting will interrupt the backend. Continue?"
+                    "当前有 \(queue.inProgress) 个进行中、\(queue.pending) 个排队中的生成任务。退出应用将停止 InvokeAI 并中断当前任务，确定要继续退出吗？",
+                    "There are \(queue.inProgress) in-progress and \(queue.pending) pending jobs. Quitting will stop InvokeAI and interrupt them. Continue?"
                 )
                 alert.addButton(withTitle: L10n.t("仍然退出", "Quit Anyway"))
                 alert.addButton(withTitle: L10n.t("取消", "Cancel"))
@@ -399,6 +402,11 @@ final class AppCoordinator: NSObject {
             return
         }
 
+        MultiuserPromptFlow.promptIfNeededBeforeStart(
+            invokeRoot: cfg.invokeRoot,
+            allowLANAccess: cfg.allowLANAccess
+        )
+
         state = .starting
         mainWindowController.showStartingPage(
             status: L10n.t("正在启动 invokeai-web…", "Starting invokeai-web…")
@@ -422,7 +430,7 @@ final class AppCoordinator: NSObject {
             DispatchQueue.main.async {
                 self?.state = .idle
                 self?.mainWindowController.showErrorPage(
-                    title: L10n.t("InvokeAI 后台服务已停止", "InvokeAI Backend Stopped"),
+                    title: L10n.t("InvokeAI 已停止", "InvokeAI Stopped"),
                     detail: L10n.t(
                         "后端进程已安全释放内存。点击下方「重启服务」可随时恢复运行。",
                         "Backend memory has been released safely. Click Restart below to resume anytime."
@@ -440,10 +448,37 @@ final class AppCoordinator: NSObject {
         }
     }
 
+    private func promptGentleRestartAfterSettingsChange() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = L10n.t("配置已保存，需要重启 InvokeAI 生效", "Restart InvokeAI to Apply Changes")
+        if case .busy(let inProgress, let pending) = queueState {
+            alert.informativeText = L10n.t(
+                "检测到当前有 \(inProgress) 个进行中、\(pending) 个排队中的生成任务。立即重启会中断这些任务，你也可以稍后通过菜单栏手动重启 InvokeAI。",
+                "There are \(inProgress) active and \(pending) queued jobs. Restarting now will interrupt them; you can also restart InvokeAI later from the menu bar."
+            )
+            alert.addButton(withTitle: L10n.t("稍后手动重启", "Restart Later"))
+            alert.addButton(withTitle: L10n.t("仍立即重启 InvokeAI", "Restart InvokeAI Now"))
+            if alert.runModal() == .alertSecondButtonReturn {
+                restartService()
+            }
+        } else {
+            alert.informativeText = L10n.t(
+                "你修改了引擎、网络或 invokeai.yaml 参数，重启 InvokeAI 后即可生效。",
+                "You modified engine, network, or invokeai.yaml settings. Restart InvokeAI for the changes to take effect."
+            )
+            alert.addButton(withTitle: L10n.t("立即重启 InvokeAI", "Restart InvokeAI Now"))
+            alert.addButton(withTitle: L10n.t("稍后手动重启", "Restart Later"))
+            if alert.runModal() == .alertFirstButtonReturn {
+                restartService()
+            }
+        }
+    }
+
     @objc func restartService() {
         state = .stopping
         mainWindowController.showStartingPage(
-            status: L10n.t("正在重启 InvokeAI 后端服务…", "Restarting InvokeAI backend…")
+            status: L10n.t("正在重启 InvokeAI…", "Restarting InvokeAI…")
         )
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.processManager.stopSync(includeExternal: true, timeoutSeconds: 5.0)

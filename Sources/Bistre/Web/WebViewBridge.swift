@@ -72,14 +72,34 @@ final class WebViewBridge: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownl
 
             let lastSent = '';
             let debounceTimer = null;
+            let colorCtx = null;
 
             function parseRGB(str) {
-                if (!str) return null;
-                const m = str.match(/rgba?\\((\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?\\)/i);
-                if (!m) return null;
-                const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
-                if (a === 0) return null;
-                return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
+                if (!str || str === 'transparent') return null;
+                const m = str.match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/i);
+                if (m) {
+                    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+                    if (a === 0) return null;
+                    return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
+                }
+                try {
+                    if (!colorCtx) {
+                        const c = document.createElement('canvas');
+                        c.width = 1;
+                        c.height = 1;
+                        colorCtx = c.getContext('2d', { willReadFrequently: true });
+                    }
+                    if (!colorCtx) return null;
+                    colorCtx.clearRect(0, 0, 1, 1);
+                    colorCtx.fillStyle = 'rgba(0, 0, 0, 0)';
+                    colorCtx.fillStyle = str;
+                    colorCtx.fillRect(0, 0, 1, 1);
+                    const d = colorCtx.getImageData(0, 0, 1, 1).data;
+                    if (d[3] === 0) return null;
+                    return [d[0], d[1], d[2]];
+                } catch (_) {
+                    return null;
+                }
             }
 
             function sampleBackground() {

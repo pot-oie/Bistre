@@ -539,10 +539,21 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func hardReload() {
-        if hasLoadedApp {
-            webView.reloadFromOrigin()
-        } else {
-            loadInvokeAppIfNeeded(force: true)
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeFetchCache,
+            WKWebsiteDataTypeOfflineWebApplicationCache,
+        ]
+        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.hasLoadedApp {
+                    self.webView.reloadFromOrigin()
+                } else {
+                    self.loadInvokeAppIfNeeded(force: true)
+                }
+            }
         }
     }
 

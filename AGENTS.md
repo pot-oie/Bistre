@@ -17,14 +17,22 @@ Bistre is a native macOS companion shell for local InvokeAI workloads that satur
      - Edit code and build locally (`swift build` or local packaging for testing) without modifying version numbers in `Resources/Info.plist`.
      - Do **not** create `v*` git tags or trigger GitHub Releases after lightweight edits.
      - Wait for user verification before committing or pushing code; when pushing during a development cycle, push code commits only (no tags, no release bump).
-2. **Batch releases only on explicit user instruction**:
-   - Only bump `CFBundleShortVersionString` / `CFBundleVersion` in `Resources/Info.plist`, create a release commit, and tag/push a `v*` release when the user explicitly requests a release/tag after accumulating a batch of verified changes.
+2. **Strict SemVer & batch release cadence**:
+   - **Patch (`X.Y.Z`)**: Default choice for bug fixes, perf tuning, copy unification, UI polish, and small incremental improvements.
+   - **Minor (`X.Y.0`)**: High bar — only for complete milestone batches combining cohesive new capabilities.
+   - **Major (`X.0.0`)**: Breaking/generational changes only (e.g., macOS minimum bump).
+   - Keep `CFBundleShortVersionString` and `CFBundleVersion` identical (`X.Y.Z`, matching `vX.Y.Z` tag). Never publish pre-releases that pollute `appcast.xml`.
+   - Only bump `Resources/Info.plist`, create a release commit, and tag/push a `v*` release when explicitly requested by the user.
 
 ## Documentation Sync
 
-- Whenever adding, removing, or modifying user-facing features, settings, menus, shortcuts, modules, or architecture contracts, **synchronously update all 4 documentation files** in the same change:
+- **Public bilingual overviews** (update when user-facing features, settings, menus, shortcuts, or top-level architecture change):
   - `README.md` (default Chinese) & `README.en.md` (English)
   - `docs/ARCHITECTURE.md` & `docs/ARCHITECTURE.zh-CN.md`
+- **Internal single-language architecture specs** (update the matching topic file when modules, contracts, or build/release policies change):
+  - `docs/architecture/modules.md`
+  - `docs/architecture/contracts.md`
+  - `docs/architecture/build-and-compat.md`
 
 ## Roadmap Discipline (`docs/ROADMAP.md`)
 

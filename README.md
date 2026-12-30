@@ -34,6 +34,8 @@
     - **免限流版本检测**：优先通过所选 PyPI 镜像（PEP 503 Simple API）或官方 PyPI JSON API（含 GitHub 网页重定向兜底）查询最新正式版，彻底绕开共享代理节点下 GitHub API 60 次/小时匿名限流问题。
     - **安全一键升级**：升级前确认队列空闲、自动停服并备份 `databases/invokeai.db`，优先通过 `uv`（或回退 `pip`）在实时日志控制台透明执行升级，完成后自动重启后端。
     - **PyPI / Hugging Face 镜像与模型下载代理（互补分工）**：在引导页或偏好设置（`⌘,`）中一键切换官方源、清华 TUNA、阿里云、中科大 USTC、HF-Mirror 或自定义地址，自动注入 `PIP_INDEX_URL` / `UV_INDEX_URL` / `HF_ENDPOINT`（HF 镜像加速 Hugging Face 下载且不消耗代理流量）；偏好设置还提供可选的**模型下载代理**（支持一键读取 macOS 系统代理），通过 `INVOKEAI_DOWNLOAD_PROXY` 环境变量无侵入注入，覆盖 Civitai / 直链等非镜像来源（留空即直连，不修改 `invokeai.yaml`）。
+  - **现代 SwiftUI 分组卡片偏好设置与 `invokeai.yaml` 可视化配置**：4 页签（通用 / 引擎与网络 / 引擎配置 / 高级）原生分组卡片界面；零第三方依赖的注释无损行级编辑器管理 `invokeai.yaml` 中 12 个 Apple Silicon 高频项（保留注释与未纳管字段、跳过 `host`/`port`，除 `multiuser` 外恢复默认值自动删除对应行），保存需重启的配置项时温和确认重启（生图队列繁忙时优先保护任务）；首次启动提供双卡片使用模式引导并与局域网访问做安全联动。
+  - **可选内置增强简体中文界面补丁**：打包基于 InvokeAI 7.0.1 的 AI 生成 `zh-CN` 译文资源（未经人工校对），在「偏好设置 → 高级」提供一键应用与恢复官方原版；动态定位前端 `dist` 并正则解锁门禁、首次应用前自动备份原文件，完成后无需重启后端，支持一键清理缓存强制刷新前端页面。
   - **独立浮窗日志控制台（`⌘L`）**：非激活浮窗（`NSPanel`，不抢主窗口焦点，记忆上次位置与尺寸）、有界环形内存缓冲（5,000 行）+ 10 MB 自动轮转落盘至 `~/Library/Logs/Bistre/`（不污染 InvokeAI 目录）+ 级别高亮 + 关键字过滤 + 实时内存占用 + 一键**复制诊断报告**。
   - **交互式终端入口（`⌘T`）**：默认支持 **Ghostty**（并兼容系统 Terminal / iTerm2 / Warp），一键进入 InvokeAI 目录并自动激活 `.venv` 与已配置的镜像环境变量。
 - **系统级细节**：
@@ -98,12 +100,14 @@ Bistre/
 ├── README.md                      # 项目说明（默认中文）
 ├── README.en.md                   # English README
 ├── docs/
-│   ├── ARCHITECTURE.zh-CN.md      # 架构设计、模块边界与演进规范（中文）
-│   ├── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
+│   ├── ARCHITECTURE.zh-CN.md      # 架构顶层概览（中文）
+│   ├── ARCHITECTURE.md            # Architecture overview (EN)
+│   ├── architecture/              # 专题文档：模块职责、契约规范、构建发版策略
 │   └── DESIGN.md                  # Sparkle / macOS 原生留白视觉与交互设计规范
 ├── Resources/
 │   ├── Info.plist                 # macOS 应用元数据 (dev.bistre.app)
-│   └── AppIcon.icns               # 原创浅底棉纸水墨高清图标
+│   ├── AppIcon.icns               # 原创浅底棉纸水墨高清图标
+│   └── WebUILocales/zh-CN/        # 可选增强简体中文 WebUI 静态译文（基准 7.0.1）
 ├── Scripts/
 │   └── bundle.sh                  # 编译、打包与签名脚本
 ├── Sources/

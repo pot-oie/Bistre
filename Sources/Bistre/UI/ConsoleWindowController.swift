@@ -165,11 +165,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         toggleButton.bezelStyle = .texturedRounded
         toggleButton.imagePosition = .imageOnly
         toggleButton.image = symbolImage("stop.fill", size: 12)
-        toggleButton.toolTip = L10n.t("停止后台服务", "Stop Backend")
+        toggleButton.toolTip = L10n.t("停止 InvokeAI", "Stop InvokeAI")
         toggleButton.target = self
         toggleButton.action = #selector(handleToggle)
 
-        configureIconButton(restartBtn, symbol: "arrow.clockwise", tip: L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart))
+        configureIconButton(restartBtn, symbol: "arrow.clockwise", tip: L10n.t("重启 InvokeAI", "Restart InvokeAI"), action: #selector(handleRestart))
         configureIconButton(clearBtn, symbol: "trash", tip: L10n.t("清空控制台日志 (⌘K)", "Clear Console Logs (⌘K)"), action: #selector(handleClear))
         configureIconButton(moreBtn, symbol: "ellipsis.circle", tip: L10n.t("更多操作", "More Actions"), action: #selector(handleShowMoreMenu))
 
@@ -320,7 +320,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         levelControl.setLabel(L10n.t("警告+", "Warn+"), forSegment: 1)
         levelControl.setLabel(L10n.t("错误", "Error"), forSegment: 2)
         searchField.placeholderString = L10n.t("过滤日志… (⌘F)", "Filter logs… (⌘F)")
-        restartBtn.toolTip = L10n.t("重启后台服务", "Restart Backend")
+        restartBtn.toolTip = L10n.t("重启 InvokeAI", "Restart InvokeAI")
         clearBtn.toolTip = L10n.t("清空控制台日志 (⌘K)", "Clear Console Logs (⌘K)")
         moreBtn.toolTip = L10n.t("更多操作", "More Actions")
         jumpToBottomBtn.title = L10n.t("  跳至最新 ↓  ", "  Latest ↓  ")
@@ -374,12 +374,12 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         case .idle:
             statusDotView.image = symbolImage("circle.fill", color: .tertiaryLabelColor, size: 9)
             toggleButton.image = symbolImage("play.fill", size: 12)
-            toggleButton.toolTip = L10n.t("启动后台服务", "Start Backend")
+            toggleButton.toolTip = L10n.t("启动 InvokeAI", "Start InvokeAI")
             toggleButton.isEnabled = true
         case .crashed, .portConflict:
             statusDotView.image = symbolImage("circle.fill", color: .systemRed, size: 9)
             toggleButton.image = symbolImage("play.fill", size: 12)
-            toggleButton.toolTip = L10n.t("重新启动后台服务", "Restart Backend")
+            toggleButton.toolTip = L10n.t("重启 InvokeAI", "Restart InvokeAI")
             toggleButton.isEnabled = true
         case .stopping:
             statusDotView.image = symbolImage("circle.fill", color: .systemOrange, size: 9)
@@ -389,12 +389,12 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         case .starting:
             statusDotView.image = symbolImage("circle.fill", color: .systemOrange, size: 9)
             toggleButton.image = symbolImage("stop.fill", size: 12)
-            toggleButton.toolTip = L10n.t("停止后台服务", "Stop Backend")
+            toggleButton.toolTip = L10n.t("停止 InvokeAI", "Stop InvokeAI")
             toggleButton.isEnabled = true
         case .running, .externalAttached:
             statusDotView.image = symbolImage("circle.fill", color: .systemGreen, size: 9)
             toggleButton.image = symbolImage("stop.fill", size: 12)
-            toggleButton.toolTip = L10n.t("停止后台服务", "Stop Backend")
+            toggleButton.toolTip = L10n.t("停止 InvokeAI", "Stop InvokeAI")
             toggleButton.isEnabled = true
         }
     }

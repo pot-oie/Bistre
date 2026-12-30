@@ -93,7 +93,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(makeItem(L10n.t("复制最新出图", "Copy Latest Image"), action: #selector(handleCopyLatestOutput), key: ""))
         toggleMenuItem.target = self
         menu.addItem(toggleMenuItem)
-        menu.addItem(makeItem(L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart), key: ""))
+        menu.addItem(makeItem(L10n.t("重启 InvokeAI", "Restart InvokeAI"), action: #selector(handleRestart), key: ""))
         menu.addItem(.separator())
 
         // Collapsible submenu for lower-frequency utilities & update checks
@@ -143,13 +143,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         switch service {
         case .idle, .crashed, .portConflict:
-            toggleMenuItem.title = L10n.t("启动后台服务", "Start Backend")
+            toggleMenuItem.title = L10n.t("启动 InvokeAI", "Start InvokeAI")
             toggleMenuItem.isEnabled = true
         case .stopping:
             toggleMenuItem.title = L10n.t("正在停止…", "Stopping…")
             toggleMenuItem.isEnabled = false
         case .starting, .running, .externalAttached:
-            toggleMenuItem.title = L10n.t("停止后台服务", "Stop Backend")
+            toggleMenuItem.title = L10n.t("停止 InvokeAI", "Stop InvokeAI")
             toggleMenuItem.isEnabled = true
         }
 

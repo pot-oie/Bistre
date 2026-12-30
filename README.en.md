@@ -34,6 +34,8 @@
     - **Rate-Limit-Free Version Check**: Queries the configured PyPI mirror (PEP 503 Simple API) or official PyPI JSON API (with GitHub web redirect fallback)—completely avoiding GitHub REST API's 60/h anonymous IP limit on shared proxies.
     - **Safe One-Click Upgrade**: Automatically checks active queue jobs, stops the backend, backs up `databases/invokeai.db`, runs `uv` (or `pip`) upgrade with live log streaming in the Console, and restarts InvokeAI on completion.
     - **PyPI / Hugging Face Mirrors & Download Proxy (Complementary)**: Configure mirror presets (Official, Tsinghua TUNA, Aliyun, USTC, HF-Mirror, or custom URLs) to inject `PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, and `HF_ENDPOINT` (HF Mirror accelerates Hugging Face downloads directly without using proxy traffic). Settings also provides an optional **Download Proxy** (with one-click macOS system proxy detection), injected non-invasively via `INVOKEAI_DOWNLOAD_PROXY` for Civitai/direct URLs without modifying `invokeai.yaml`.
+  - **Modern SwiftUI Grouped Settings & `invokeai.yaml` Editor**: 4-tab native macOS grouped-card Settings UI with a zero-dependency, comment-preserving editor for 12 Apple Silicon high-frequency `invokeai.yaml` options (preserving comments/unmanaged keys, skipping Bistre-managed `host`/`port`, pruning keys back to defaults except explicit `multiuser`). Saving backend-affecting changes shows a gentle restart confirmation (protecting active generation queues), and first launch provides a clean dual-card user mode chooser with LAN security guidance.
+  - **Optional Enhanced `zh-CN` WebUI Patch**: Bundles AI-generated InvokeAI 7.0.1 `zh-CN` locale files (not manually proofread) in **Settings → Advanced** with one-click Apply & Restore. Dynamically locates frontend `dist`, safely regex-unlocks readiness gates, backs up originals first, and offers one-click cache-clearing WebUI force reload (no backend restart needed).
   - **Floating Live Log Console (`⌘L`)**: Non-activating `NSPanel` with persisted frame/position, bounded in-memory ring buffer (5,000 lines), async 10 MB log rotation in `~/Library/Logs/Bistre/` (keeping your InvokeAI folder clean), level-based syntax highlighting, keyword filtering, live RSS badge, and one-click **Copy Diagnostics Report**.
   - **Interactive Terminal (`⌘T`)**: Launches **Ghostty** by default (also supports Terminal.app, iTerm2, and Warp) inside your InvokeAI root with `.venv` and configured mirror env vars automatically activated.
 - **System Polish**:
@@ -98,12 +100,14 @@ Bistre/
 ├── README.md                      # Chinese README (default)
 ├── README.en.md                   # English README
 ├── docs/
-│   ├── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
-│   ├── ARCHITECTURE.zh-CN.md      # Architecture & engineering guidelines (ZH)
+│   ├── ARCHITECTURE.md            # Architecture overview (EN)
+│   ├── ARCHITECTURE.zh-CN.md      # Architecture overview (ZH)
+│   ├── architecture/              # Focused specs: modules, contracts, build & release policy
 │   └── DESIGN.md                  # Sparkle / Native macOS Whitespace visual design system
 ├── Resources/
 │   ├── Info.plist                 # macOS bundle metadata (dev.bistre.app)
-│   └── AppIcon.icns               # Original light cotton-paper & bistre ink icon
+│   ├── AppIcon.icns               # Original light cotton-paper & bistre ink icon
+│   └── WebUILocales/zh-CN/        # Optional enhanced zh-CN WebUI locale assets (base 7.0.1)
 ├── Scripts/
 │   └── bundle.sh                  # Release build, bundle & codesign script
 ├── Sources/

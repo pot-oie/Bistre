@@ -233,7 +233,7 @@ enum LoadingPageHTML {
         let escapedTitle = escapeHTML(title)
         let escapedDetail = escapeHTML(detail)
         let bg = ConfigStore.shared.savedThemeHex
-        let restartLabel = L10n.t("重启服务", "Restart Backend")
+        let restartLabel = L10n.t("重启 InvokeAI", "Restart InvokeAI")
         let resumeLabel = L10n.t("继续安装", "Resume Install")
         let consoleLabel = L10n.t("查看日志", "View Logs")
         let prefsLabel = L10n.t("偏好设置", "Settings")

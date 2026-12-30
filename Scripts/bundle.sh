@@ -23,6 +23,9 @@ mkdir -p "$APP_DEST/Contents/MacOS" "$APP_DEST/Contents/Resources"
 cp "$BIN_PATH" "$APP_DEST/Contents/MacOS/Bistre"
 cp "$PROJECT_DIR/Resources/Info.plist" "$APP_DEST/Contents/Info.plist"
 cp "$PROJECT_DIR/Resources/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
+if [ -d "$PROJECT_DIR/Resources/WebUILocales" ]; then
+    ditto "$PROJECT_DIR/Resources/WebUILocales" "$APP_DEST/Contents/Resources/WebUILocales"
+fi
 
 SPARKLE_FW="$(find "$PROJECT_DIR/.build/artifacts" -maxdepth 6 -name "Sparkle.framework" -type d 2>/dev/null | head -n 1 || true)"
 if [ -n "$SPARKLE_FW" ]; then

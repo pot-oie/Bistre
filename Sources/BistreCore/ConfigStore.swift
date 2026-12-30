@@ -107,6 +107,9 @@ public final class ConfigStore {
         static let savedConsoleFrame = "invoke.consoleWindowFrame"
         static let lastUploadDirectory = "invoke.lastUploadDirectory"
         static let lastExportDirectory = "invoke.lastExportDirectory"
+        static let didDismissMultiuserPrompt = "invoke.didDismissMultiuserPrompt"
+        static let didApplyZhCNLocalePatch = "invoke.didApplyZhCNLocalePatch"
+        static let zhCNLocalePatchVersion = "invoke.zhCNLocalePatchVersion"
     }
 
     public var invokeRoot: String {
@@ -361,6 +364,21 @@ public final class ConfigStore {
     public var lastExportDirectory: String? {
         get { defaults.string(forKey: Keys.lastExportDirectory) }
         set { defaults.set(newValue, forKey: Keys.lastExportDirectory) }
+    }
+
+    public var didDismissMultiuserPrompt: Bool {
+        get { defaults.bool(forKey: Keys.didDismissMultiuserPrompt) }
+        set { defaults.set(newValue, forKey: Keys.didDismissMultiuserPrompt) }
+    }
+
+    public var didApplyZhCNLocalePatch: Bool {
+        get { defaults.bool(forKey: Keys.didApplyZhCNLocalePatch) }
+        set { defaults.set(newValue, forKey: Keys.didApplyZhCNLocalePatch) }
+    }
+
+    public var zhCNLocalePatchVersion: String? {
+        get { defaults.string(forKey: Keys.zhCNLocalePatchVersion) }
+        set { defaults.set(newValue, forKey: Keys.zhCNLocalePatchVersion) }
     }
 
     public var effectiveHFEndpoint: String? {
