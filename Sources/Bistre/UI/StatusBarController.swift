@@ -36,6 +36,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onOpenPreferences: (() -> Void)?
     var onCheckInvokeUpdates: (() -> Void)?
     var onCheckUpdates: (() -> Void)?
+    var onShowAbout: (() -> Void)?
     var onQuit: (() -> Void)?
 
     override init() {
@@ -54,7 +55,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         button.title = ""
         button.imagePosition = .imageOnly
         button.image = makeStatusIcon(dotAlpha: 1.0)
-        button.toolTip = "Bistre"
+        button.toolTip = nil
     }
 
     func rebuildMenu() {
@@ -94,6 +95,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         toolsMenu.addItem(.separator())
         toolsMenu.addItem(makeItem(L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…"), action: #selector(handleCheckInvokeUpdates), key: ""))
         toolsMenu.addItem(makeItem(L10n.t("检查 Bistre 更新…", "Check Bistre Updates…"), action: #selector(handleCheckUpdates), key: ""))
+        toolsMenu.addItem(.separator())
+        let version = AboutWindowController.appVersionString
+        toolsMenu.addItem(makeItem(L10n.t("关于 Bistre (v\(version))…", "About Bistre (v\(version))…"), action: #selector(handleShowAbout), key: ""))
         toolsItem.submenu = toolsMenu
         menu.addItem(toolsItem)
 
@@ -121,7 +125,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         let combinedSummary = statusSummary(service: service, queue: queue)
         statusMenuItem.title = combinedSummary
-        statusItem.button?.toolTip = "Bistre · \(combinedSummary)"
 
         switch service {
         case .idle, .crashed, .portConflict:
@@ -248,30 +251,45 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let size = NSSize(width: 18, height: 18)
         let style = currentSignalStyle()
 
-        let image = NSImage(size: size, flipped: true) { rect in
+        let image = NSImage(size: size, flipped: true) { _ in
             let fg: NSColor = style.dimmedFrame
                 ? NSColor.labelColor.withAlphaComponent(0.42)
                 : NSColor.labelColor
 
-            let frameRect = NSRect(x: 2.2, y: 2.2, width: 13.6, height: 13.6)
-            let frame = NSBezierPath(roundedRect: frameRect, xRadius: 3.5, yRadius: 3.5)
-            frame.lineWidth = 1.75
-            fg.setStroke()
-            frame.stroke()
+            // Calligraphic Ensō Ring with pronounced stroke-weight taper embracing the 45° signal dot
+            let center = NSPoint(x: 8.7, y: 8.7)
+            let midR: CGFloat = 5.75
+            let steps = 64
+            let startDeg: Double = 74.0
+            let endDeg: Double = 376.0 // 58° gap centered cleanly at 45° (bottom-right)
 
-            let r: CGFloat = 2.55
-            let centerDot = NSRect(x: rect.midX - r, y: rect.midY - r, width: r * 2, height: r * 2)
+            var outerPts: [NSPoint] = []
+            var innerPts: [NSPoint] = []
+            outerPts.reserveCapacity(steps + 1)
+            innerPts.reserveCapacity(steps + 1)
+
+            for i in 0...steps {
+                let frac = Double(i) / Double(steps)
+                let rad = (startDeg + (endDeg - startDeg) * frac) * .pi / 180.0
+                let pressure = pow(sin(frac * .pi), 0.92)
+                let halfW = CGFloat(0.24 + 1.06 * pressure)
+                let cosR = CGFloat(cos(rad))
+                let sinR = CGFloat(sin(rad))
+                outerPts.append(NSPoint(x: center.x + (midR + halfW) * cosR, y: center.y + (midR + halfW) * sinR))
+                innerPts.append(NSPoint(x: center.x + (midR - halfW) * cosR, y: center.y + (midR - halfW) * sinR))
+            }
+
+            let enso = NSBezierPath()
+            enso.move(to: outerPts[0])
+            for pt in outerPts.dropFirst() { enso.line(to: pt) }
+            for pt in innerPts.reversed() { enso.line(to: pt) }
+            enso.close()
             fg.setFill()
-            NSBezierPath(ovalIn: centerDot).fill()
+            enso.fill()
 
             if let dotColor = style.dotColor {
-                let dotRect = NSRect(x: rect.maxX - 5.2, y: rect.maxY - 5.2, width: 4.8, height: 4.8)
-                let cutoutRect = dotRect.insetBy(dx: -1.1, dy: -1.1)
-
-                NSGraphicsContext.current?.compositingOperation = .clear
-                NSBezierPath(ovalIn: cutoutRect).fill()
-
-                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                // Signal dot rests naturally inside the 45° Ensō gap
+                let dotRect = NSRect(x: 11.9, y: 11.9, width: 4.1, height: 4.1)
                 dotColor.withAlphaComponent(dotAlpha).setFill()
                 NSBezierPath(ovalIn: dotRect).fill()
             }
@@ -296,6 +314,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleOpenPrefs() { onOpenPreferences?() }
     @objc private func handleCheckInvokeUpdates() { onCheckInvokeUpdates?() }
     @objc private func handleCheckUpdates() { onCheckUpdates?() }
+    @objc private func handleShowAbout() { onShowAbout?() }
     @objc private func handleQuit() { onQuit?() }
 }
 

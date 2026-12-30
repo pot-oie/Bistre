@@ -91,7 +91,7 @@ flowchart TB
 | `Bistre/Web/` | `WebViewBridge.swift` | `WKUIDelegate`, `WKNavigationDelegate`, `WKDownloadDelegate`, `WKScriptMessageHandler`, injected scripts, separate last upload/export folder memory | Rely on private InvokeAI React/CSS class names |
 | `Bistre/Web/` | `LoadingPageHTML.swift` / `OnboardingPageHTML.swift` | Dependency-free inline HTML templates for startup, install progress, error, and onboarding pages | Hardcode backgrounds that ignore saved theme |
 | `Bistre/UI/` | `NonactivatingPanel.swift` | Reusable `.nonactivatingPanel` `NSPanel` subclass so auxiliary panels never pull the main window forward | Hold business logic |
-| `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` | Main menu bar & Dock menu assembly, AppKit image clipboard writing | Own service state machine logic |
+| `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` / `AboutWindowController.swift` | Main menu bar & Dock menu assembly, AppKit image clipboard writing, lazily created native whitespace "About Bistre" version panel (following [DESIGN.md](DESIGN.md)) | Own service state machine logic |
 | `Bistre/UI/` | `StatusBarController.swift` | Vector 18×18pt 6-state status icon rendering, native segmented memory progress view (on-demand `menuWillOpen` refresh), compact high-frequency menu + Tools & Updates submenu | Add noisy menu item icons or emojis |
 | `Bistre/UI/` | `ConsoleWindowController.swift` | Subscribe to `LogRingBuffer`, persist panel frame, colorize log levels, filter by keyword, display RSS summary, copy diagnostics report | Store unbounded log copies |
 | `Bistre/UI/` | `PreferencesWindowController.swift` | 3-tab settings panel (General / Backend & Network / Advanced), live `.venv/bin/invokeai-web` validation, PyPI/HF mirror configuration, notify coordinator on save | Restart backend directly |
@@ -140,7 +140,7 @@ stateDiagram-v2
 ### 5.2 Queue Activity, Smart Caffeinate & Non-Intrusive Signals
 - `ServiceState` stays strictly focused on backend process health; generation progress is tracked independently via `QueueActivityState` (`idle`, `busy(inProgress, pending)`, `completedUnread(count)`).
 - While `QueueActivityState` is `.busy` (and `preventSleepWhileBusy` is enabled), `PowerAssertionManager` holds `kIOPMAssertionTypePreventUserIdleSystemSleep` and automatically releases it on idle or shutdown.
-- Menu bar 18×18pt signal dot maps 6 states: stopped (42% frame, no dot), starting/stopping (amber breathing), running idle (green steady), generating (sky blue breathing), completed unread (Bistre caramel gold steady), error/conflict (coral red steady).
+- Menu bar 18×18pt minimalist calligraphic Ensō ring icon (tapered stroke weight with a 45° bottom-right gap cradling the signal dot) maps 6 states: stopped (42% ring, no dot), starting/stopping (amber breathing), running idle (green steady), generating (sky blue breathing), completed unread (Bistre caramel gold steady), error/conflict (coral red steady).
 - Silent Dock badge (`NSApp.dockTile.badgeLabel`) shows finished count only when the main window is not frontmost, never calls `requestUserAttention` (no bouncing), and clears automatically when the main window becomes key.
 
 ### 5.3 Decoupled Auxiliary Panels

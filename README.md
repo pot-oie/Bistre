@@ -20,7 +20,7 @@
   - **智能退出保护**：退出前探测 `/api/v1/queue/default/status`，仅在存在生图或排队任务时弹窗确认，空闲时直接秒退。
   - **外部进程边界**：若连接的是外部手动启动的 InvokeAI 实例，退出时会询问保留或一并停止，避免误杀调试进程。
 - **诊断、资源监控与终端工作流**：
-  - **顶部菜单栏与 6 态信号点**：18×18pt 极简取景画框矢量图标 + 6 态状态点（已停止、启停中、运行空闲、生图中、后台完成待查看、异常）；内置极简原生**内存分段进度条视图**（基于 `ri_phys_footprint` 精确统计托管/外部后端进程树的 CPU + Metal/MPS 统一内存占用、本次运行峰值、系统总占用与 Apple Silicon 内存压力）、一键**复制最新出图**、开启局域网共享（`0.0.0.0`）后展示可点击复制的**局域网地址**（方便 iPad/手机访问）；低频目录与更新检查统一折叠于「工具与更新」二级菜单。
+  - **顶部菜单栏与 6 态信号点**：18×18pt 极简水墨禅圆矢量图标（右下 45° 缺口自然怀抱状态点）+ 6 态状态点（已停止、启停中、运行空闲、生图中、后台完成待查看、异常）；内置极简原生**内存分段进度条视图**（基于 `ri_phys_footprint` 精确统计托管/外部后端进程树的 CPU + Metal/MPS 统一内存占用、本次运行峰值、系统总占用与 Apple Silicon 内存压力）、一键**复制最新出图**、开启局域网共享（`0.0.0.0`）后展示可点击复制的**局域网地址**（方便 iPad/手机访问）；低频目录、更新检查与「关于 Bistre」版本入口统一折叠于「工具与更新」二级菜单。
   - **内置 InvokeAI 安装/升级器与双镜像加速**：
     - **首次引导一键安装**：首次启动未检测到 InvokeAI 时，引导页支持直接选择 PyPI / HF 镜像并一键从零创建标准 Python 3.12 `.venv` 安装 InvokeAI（优先 `uv`，回退 `pip`），也支持关联已有目录，零目录锁定。
     - **免限流版本检测**：优先通过所选 PyPI 镜像（PEP 503 Simple API）或官方 PyPI JSON API（含 GitHub 网页重定向兜底）查询最新正式版，彻底绕开共享代理节点下 GitHub API 60 次/小时匿名限流问题。
@@ -83,7 +83,8 @@ Bistre/
 ├── README.en.md                   # English README
 ├── docs/
 │   ├── ARCHITECTURE.zh-CN.md      # 架构设计、模块边界与演进规范（中文）
-│   └── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
+│   ├── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
+│   └── DESIGN.md                  # Sparkle / macOS 原生留白视觉与交互设计规范
 ├── Resources/
 │   ├── Info.plist                 # macOS 应用元数据 (dev.bistre.app)
 │   └── AppIcon.icns               # 原创浅底棉纸水墨高清图标

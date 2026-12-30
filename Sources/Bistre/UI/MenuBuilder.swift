@@ -95,23 +95,16 @@ enum MenuBuilder {
         return MainMenuResult(menu: mainMenu, actualSizeItem: actualSize)
     }
 
-    static func buildDockMenu(state: ServiceState, target: AnyObject) -> NSMenu {
+    static func buildDockMenu(state: ServiceState, queue: QueueActivityState, target: AnyObject) -> NSMenu {
         let menu = NSMenu()
-        let statusItem = NSMenuItem(title: state.statusDescription, action: nil, keyEquivalent: "")
+        let summary = (state.isHealthy ? queue.statusLabel : nil) ?? state.statusDescription
+        let statusItem = NSMenuItem(title: summary, action: nil, keyEquivalent: "")
         statusItem.isEnabled = false
         menu.addItem(statusItem)
         menu.addItem(.separator())
 
-        menu.addItem(makeItem(L10n.t("显示主窗口", "Show Main Window"), action: #selector(AppCoordinator.showMainWindow), target: target))
         menu.addItem(makeItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(AppCoordinator.showConsoleWindow), target: target))
-        menu.addItem(makeItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(AppCoordinator.openTerminal), target: target))
-        menu.addItem(.separator())
-
-        let toggleTitle = state.isActive
-            ? L10n.t("停止后台服务", "Stop Backend")
-            : L10n.t("启动后台服务", "Start Backend")
-        menu.addItem(makeItem(toggleTitle, action: #selector(AppCoordinator.toggleService), target: target))
-        menu.addItem(makeItem(L10n.t("重启后台服务", "Restart Backend"), action: #selector(AppCoordinator.restartService), target: target))
+        menu.addItem(makeItem(L10n.t("偏好设置…", "Settings…"), action: #selector(AppCoordinator.showPreferences), target: target))
         return menu
     }
 

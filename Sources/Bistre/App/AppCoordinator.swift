@@ -46,6 +46,7 @@ final class AppCoordinator: NSObject {
     private let metricsTracker = ResourceMetricsTracker()
     private let metricsQueue = DispatchQueue(label: "dev.bistre.app.metrics", qos: .utility)
     private var isSamplingMetrics = false
+    private var aboutWindowController: AboutWindowController?
 
     override init() {
         let cfg = ConfigStore.shared
@@ -161,7 +162,12 @@ final class AppCoordinator: NSObject {
         statusBarController.onOpenPreferences = { [weak self] in self?.showPreferences() }
         statusBarController.onCheckInvokeUpdates = { [weak self] in self?.checkInvokeAIUpdates() }
         statusBarController.onCheckUpdates = { [weak self] in self?.checkForUpdates() }
+        statusBarController.onShowAbout = { [weak self] in self?.showAbout() }
         statusBarController.onQuit = { NSApp.terminate(nil) }
+
+        preferencesWindowController.onShowAbout = { [weak self] in
+            self?.showAbout()
+        }
 
         preferencesWindowController.onSettingsChanged = { [weak self] needsRestart in
             guard let self = self else { return }
@@ -256,7 +262,7 @@ final class AppCoordinator: NSObject {
     }
 
     func buildDockMenu() -> NSMenu {
-        MenuBuilder.buildDockMenu(state: state, target: self)
+        MenuBuilder.buildDockMenu(state: state, queue: queueState, target: self)
     }
 
     func confirmTerminationIfNeeded() -> NSApplication.TerminateReply {
@@ -500,6 +506,7 @@ final class AppCoordinator: NSObject {
         statusBarController.rebuildMenu()
         consoleWindowController.refreshLocalization()
         preferencesWindowController.refreshLocalization()
+        aboutWindowController?.refreshLocalization()
     }
 
     private func syncUIWithState() {
@@ -678,27 +685,13 @@ final class AppCoordinator: NSObject {
     }
 
     @objc func showAbout() {
-        let alert = NSAlert()
-        alert.messageText = "Bistre"
-        alert.informativeText = L10n.t(
-            """
-            非官方 InvokeAI 原生 macOS 桌面端
-
-            根目录：\(ConfigStore.shared.invokeRoot)
-            服务地址：\(ConfigStore.shared.baseURLString)
-            状态：\(state.statusDescription)
-            全局热键：⌃⌥I (Control + Option + I)
-            """,
-            """
-            Unofficial native macOS desktop client for InvokeAI
-
-            Root: \(ConfigStore.shared.invokeRoot)
-            Server: \(ConfigStore.shared.baseURLString)
-            Status: \(state.statusDescription)
-            Global Hotkey: ⌃⌥I (Control + Option + I)
-            """
-        )
-        alert.addButton(withTitle: L10n.t("好的", "OK"))
-        alert.runModal()
+        if aboutWindowController == nil {
+            let ctrl = AboutWindowController()
+            ctrl.onCheckUpdates = { [weak self] done in
+                self?.installFlow.checkBistreUpdates(completion: done)
+            }
+            aboutWindowController = ctrl
+        }
+        aboutWindowController?.show(serviceState: state)
     }
 }

@@ -52,7 +52,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     private let labelWidth: CGFloat = 114
     private var selectedTabIndex: Int = 0
 
-    var onSettingsChanged: ((Bool) -> Void)? // parameter: needsBackendRestart
+    var onSettingsChanged: ((Bool) -> Void)?
+    var onShowAbout: (() -> Void)? // parameter: needsBackendRestart
 
     init() {
         let panel = NonactivatingPanel(
@@ -248,15 +249,26 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         let bottomSep = makeSeparator()
         let footer = NSStackView()
         footer.orientation = .horizontal
+        footer.alignment = .centerY
         footer.spacing = 10
         footer.translatesAutoresizingMaskIntoConstraints = false
+        let versionBtn = NSButton(
+            title: "Bistre v\(AboutWindowController.appVersionString)",
+            target: self,
+            action: #selector(handleOpenAbout)
+        )
+        versionBtn.isBordered = false
+        versionBtn.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        versionBtn.contentTintColor = .tertiaryLabelColor
         let footerSpacer = NSView()
         footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         cancelBtn.target = self
         cancelBtn.action = #selector(handleCancel)
+        cancelBtn.keyEquivalent = "\u{1b}"
         saveButton.target = self
         saveButton.action = #selector(handleSave)
         saveButton.keyEquivalent = "\r"
+        footer.addArrangedSubview(versionBtn)
         footer.addArrangedSubview(footerSpacer)
         footer.addArrangedSubview(cancelBtn)
         footer.addArrangedSubview(saveButton)
@@ -522,6 +534,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
+    }
+
+    @objc private func handleOpenAbout() {
+        onShowAbout?()
     }
 
     @objc private func handleCancel() {

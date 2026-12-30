@@ -24,4 +24,9 @@ final class NonactivatingPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// Standard macOS HIG: pressing Esc dismisses auxiliary floating panels.
+    override func cancelOperation(_ sender: Any?) {
+        performClose(sender)
+    }
 }

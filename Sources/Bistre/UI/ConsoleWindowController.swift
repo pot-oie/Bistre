@@ -1,6 +1,31 @@
 import BistreCore
 import Cocoa
 
+private enum ConsoleLogLevelFilter: Int {
+    case all = 0
+    case warningsAndErrors = 1
+    case errorsOnly = 2
+
+    func matches(_ line: String) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .warningsAndErrors:
+            return Self.isError(line) || Self.isWarning(line)
+        case .errorsOnly:
+            return Self.isError(line)
+        }
+    }
+
+    static func isError(_ line: String) -> Bool {
+        line.contains("::ERROR") || line.contains("Traceback") || line.contains("Exception") || line.contains("error:")
+    }
+
+    static func isWarning(_ line: String) -> Bool {
+        line.contains("::WARNING") || line.contains("WARNING -->")
+    }
+}
+
 final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate {
     private let logBuffer: LogRingBuffer
     private var subscriptionId: UUID?
@@ -10,20 +35,30 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     private let statusDotView = NSImageView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let memoryLabel = NSTextField(labelWithString: "")
+    private let levelControl = NSSegmentedControl()
     private let searchField = NSSearchField()
     private let toggleButton = NSButton()
-    private let openMainBtn = NSButton()
-    private let openTermBtn = NSButton()
     private let restartBtn = NSButton()
-    private let copyDiagBtn = NSButton()
-    private let revealLogBtn = NSButton()
     private let clearBtn = NSButton()
+    private let moreBtn = NSButton()
+    private let moreMenu = NSMenu()
+    private let jumpToBottomBtn = NSButton()
+
     private var lastState: ServiceState = .idle
     private var currentFilter: String = ""
+    private var levelFilter: ConsoleLogLevelFilter = .all
     private var isDirty: Bool = true
     private var filterDebounceWorkItem: DispatchWorkItem?
+    private var keyMonitor: Any?
+
     private static let maxDisplayedCharacters = 420_000
     private static let trimTargetCharacters = 340_000
+    private static let logFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+    private static let logParagraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 2.5
+        return style
+    }()
 
     var isPanelVisible: Bool {
         window?.isVisible == true
@@ -65,6 +100,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         panel.setFrameAutosaveName("BistreConsoleWindow")
         panel.delegate = self
         setupUI()
+        installShortcuts()
         bindLogBuffer()
     }
 
@@ -76,6 +112,10 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         if let id = subscriptionId {
             logBuffer.unsubscribe(id)
         }
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        NotificationCenter.default.removeObserver(self)
     }
 
     private func setupUI() {
@@ -86,13 +126,18 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
         statusDotView.translatesAutoresizingMaskIntoConstraints = false
         statusDotView.image = symbolImage("circle.fill", color: .tertiaryLabelColor, size: 9)
+        statusDotView.setContentHuggingPriority(.required, for: .horizontal)
 
         statusLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         statusLabel.textColor = .labelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         memoryLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         memoryLabel.textColor = .secondaryLabelColor
+        memoryLabel.lineBreakMode = .byTruncatingTail
+        memoryLabel.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
         memoryLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let statusStack = NSStackView(views: [statusDotView, statusLabel, memoryLabel])
@@ -101,17 +146,21 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         statusStack.alignment = .centerY
         statusStack.translatesAutoresizingMaskIntoConstraints = false
 
-        searchField.placeholderString = L10n.t("过滤日志…", "Filter logs…")
+        levelControl.segmentCount = 3
+        levelControl.segmentStyle = .rounded
+        levelControl.controlSize = .small
+        levelControl.trackingMode = .selectOne
+        levelControl.selectedSegment = 0
+        levelControl.target = self
+        levelControl.action = #selector(handleLevelFilterChanged)
+        levelControl.setContentHuggingPriority(.required, for: .horizontal)
+        levelControl.translatesAutoresizingMaskIntoConstraints = false
+
+        searchField.placeholderString = L10n.t("过滤日志… (⌘F)", "Filter logs… (⌘F)")
+        searchField.controlSize = .small
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.widthAnchor.constraint(equalToConstant: 170).isActive = true
-
-        configureIconButton(openMainBtn, symbol: "macwindow", tip: L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain))
-        configureIconButton(openTermBtn, symbol: "apple.terminal", tip: L10n.t("打开交互终端 (已激活 venv)", "Open Interactive Terminal (.venv)"), action: #selector(handleOpenTerm))
-        configureIconButton(restartBtn, symbol: "arrow.clockwise", tip: L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart))
-        configureIconButton(copyDiagBtn, symbol: "doc.on.clipboard", tip: L10n.t("复制诊断报告（环境信息 + 最近日志）", "Copy Diagnostics Report"), action: #selector(handleCopyDiagnostics))
-        configureIconButton(revealLogBtn, symbol: "doc.text.magnifyingglass", tip: L10n.t("在访达中显示日志文件", "Reveal Log File in Finder"), action: #selector(handleRevealLog))
-        configureIconButton(clearBtn, symbol: "trash", tip: L10n.t("清空控制台日志", "Clear Console Logs"), action: #selector(handleClear))
+        searchField.widthAnchor.constraint(equalToConstant: 155).isActive = true
 
         toggleButton.bezelStyle = .texturedRounded
         toggleButton.imagePosition = .imageOnly
@@ -120,13 +169,19 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         toggleButton.target = self
         toggleButton.action = #selector(handleToggle)
 
-        let stack = NSStackView(views: [searchField, openMainBtn, openTermBtn, toggleButton, restartBtn, copyDiagBtn, revealLogBtn, clearBtn])
-        stack.orientation = .horizontal
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        configureIconButton(restartBtn, symbol: "arrow.clockwise", tip: L10n.t("重启后台服务", "Restart Backend"), action: #selector(handleRestart))
+        configureIconButton(clearBtn, symbol: "trash", tip: L10n.t("清空控制台日志 (⌘K)", "Clear Console Logs (⌘K)"), action: #selector(handleClear))
+        configureIconButton(moreBtn, symbol: "ellipsis.circle", tip: L10n.t("更多操作", "More Actions"), action: #selector(handleShowMoreMenu))
+
+        let controlsStack = NSStackView(views: [levelControl, searchField, toggleButton, restartBtn, clearBtn, moreBtn])
+        controlsStack.orientation = .horizontal
+        controlsStack.spacing = 6
+        controlsStack.alignment = .centerY
+        controlsStack.setContentHuggingPriority(.required, for: .horizontal)
+        controlsStack.translatesAutoresizingMaskIntoConstraints = false
 
         topBar.addSubview(statusStack)
-        topBar.addSubview(stack)
+        topBar.addSubview(controlsStack)
 
         let separator = NSBox()
         separator.boxType = .separator
@@ -137,13 +192,21 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
         scrollView.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.08, blue: 0.10, alpha: 1.0)
+        scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
 
         textView.isEditable = false
         textView.isSelectable = true
         textView.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.08, blue: 0.10, alpha: 1.0)
         textView.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
-        textView.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        textView.font = Self.logFont
         textView.textContainerInset = NSSize(width: 14, height: 12)
         textView.autoresizingMask = [.width]
         textView.isVerticallyResizable = true
@@ -152,9 +215,22 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
         scrollView.documentView = textView
 
+        // Floating pill button shown only when scrolled up away from the latest logs
+        jumpToBottomBtn.wantsLayer = true
+        jumpToBottomBtn.isBordered = false
+        jumpToBottomBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        jumpToBottomBtn.contentTintColor = .white
+        jumpToBottomBtn.layer?.cornerRadius = 13
+        jumpToBottomBtn.layer?.backgroundColor = NSColor(srgbRed: 0.71, green: 0.43, blue: 0.24, alpha: 0.92).cgColor
+        jumpToBottomBtn.target = self
+        jumpToBottomBtn.action = #selector(handleJumpToBottom)
+        jumpToBottomBtn.isHidden = true
+        jumpToBottomBtn.translatesAutoresizingMaskIntoConstraints = false
+
         contentView.addSubview(topBar)
         contentView.addSubview(separator)
         contentView.addSubview(scrollView)
+        contentView.addSubview(jumpToBottomBtn)
 
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -164,9 +240,10 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
             statusStack.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 14),
             statusStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            statusStack.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -12),
 
-            stack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -14),
-            stack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            controlsStack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -14),
+            controlsStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             separator.topAnchor.constraint(equalTo: topBar.bottomAnchor),
             separator.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -175,8 +252,36 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
             scrollView.topAnchor.constraint(equalTo: separator.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            jumpToBottomBtn.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
+            jumpToBottomBtn.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
+            jumpToBottomBtn.heightAnchor.constraint(equalToConstant: 26),
+            jumpToBottomBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 92)
         ])
+
+        refreshLocalization()
+    }
+
+    private func installShortcuts() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self = self,
+                  let win = self.window,
+                  win.isKeyWindow else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() else {
+                return event
+            }
+            if chars == "f" {
+                win.makeFirstResponder(self.searchField)
+                return nil
+            }
+            if chars == "k" {
+                self.handleClear()
+                return nil
+            }
+            return event
+        }
     }
 
     private func configureIconButton(_ btn: NSButton, symbol: String, tip: String, action: Selector) {
@@ -188,15 +293,38 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         btn.action = action
     }
 
+    private func rebuildMoreMenu() {
+        moreMenu.removeAllItems()
+        let copyDiag = NSMenuItem(title: L10n.t("复制诊断报告", "Copy Diagnostics Report"), action: #selector(handleCopyDiagnostics), keyEquivalent: "")
+        copyDiag.target = self
+        moreMenu.addItem(copyDiag)
+
+        let revealLog = NSMenuItem(title: L10n.t("在访达中显示日志文件", "Reveal Log File in Finder"), action: #selector(handleRevealLog), keyEquivalent: "")
+        revealLog.target = self
+        moreMenu.addItem(revealLog)
+
+        moreMenu.addItem(.separator())
+
+        let openTerm = NSMenuItem(title: L10n.t("打开交互终端 (.venv)", "Open Interactive Terminal (.venv)"), action: #selector(handleOpenTerm), keyEquivalent: "")
+        openTerm.target = self
+        moreMenu.addItem(openTerm)
+
+        let openMain = NSMenuItem(title: L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain), keyEquivalent: "")
+        openMain.target = self
+        moreMenu.addItem(openMain)
+    }
+
     func refreshLocalization() {
         window?.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
-        searchField.placeholderString = L10n.t("过滤日志…", "Filter logs…")
-        openMainBtn.toolTip = L10n.t("显示主窗口", "Show Main Window")
-        openTermBtn.toolTip = L10n.t("打开交互终端 (已激活 venv)", "Open Interactive Terminal (.venv)")
+        levelControl.setLabel(L10n.t("全部", "All"), forSegment: 0)
+        levelControl.setLabel(L10n.t("警告+", "Warn+"), forSegment: 1)
+        levelControl.setLabel(L10n.t("错误", "Error"), forSegment: 2)
+        searchField.placeholderString = L10n.t("过滤日志… (⌘F)", "Filter logs… (⌘F)")
         restartBtn.toolTip = L10n.t("重启后台服务", "Restart Backend")
-        copyDiagBtn.toolTip = L10n.t("复制诊断报告（环境信息 + 最近日志）", "Copy Diagnostics Report")
-        revealLogBtn.toolTip = L10n.t("在访达中显示日志文件", "Reveal Log File in Finder")
-        clearBtn.toolTip = L10n.t("清空控制台日志", "Clear Console Logs")
+        clearBtn.toolTip = L10n.t("清空控制台日志 (⌘K)", "Clear Console Logs (⌘K)")
+        moreBtn.toolTip = L10n.t("更多操作", "More Actions")
+        jumpToBottomBtn.title = L10n.t("  跳至最新 ↓  ", "  Latest ↓  ")
+        rebuildMoreMenu()
         updateState(lastState)
     }
 
@@ -217,17 +345,26 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
                 self.isDirty = true
                 return
             }
-            if self.currentFilter.isEmpty {
-                self.appendHighlighted(chunk)
-            } else {
-                let matched = chunk.components(separatedBy: .newlines)
-                    .filter { $0.localizedCaseInsensitiveContains(self.currentFilter) }
-                    .joined(separator: "\n")
-                if !matched.isEmpty {
-                    self.appendHighlighted(matched + "\n")
-                }
+            let filtered = self.filterText(chunk)
+            if !filtered.isEmpty {
+                self.appendHighlighted(filtered)
             }
         }
+    }
+
+    private func filterText(_ text: String) -> String {
+        if currentFilter.isEmpty && levelFilter == .all {
+            return text
+        }
+        let matched = text.components(separatedBy: .newlines).filter { line in
+            guard !line.isEmpty else { return false }
+            if !levelFilter.matches(line) { return false }
+            if !currentFilter.isEmpty && !line.localizedCaseInsensitiveContains(currentFilter) {
+                return false
+            }
+            return true
+        }
+        return matched.isEmpty ? "" : matched.joined(separator: "\n") + "\n"
     }
 
     func updateState(_ state: ServiceState) {
@@ -310,24 +447,16 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     private func renderFullSnapshot() {
-        let full = logBuffer.snapshot()
-        let content: String
-        if currentFilter.isEmpty {
-            content = full
-        } else {
-            content = full.components(separatedBy: .newlines)
-                .filter { $0.localizedCaseInsensitiveContains(self.currentFilter) }
-                .joined(separator: "\n")
-        }
+        let content = filterText(logBuffer.snapshot())
         textView.string = ""
         appendHighlighted(content)
         textView.scrollToEndOfDocument(nil)
+        updateJumpButtonVisibility()
     }
 
     private func appendHighlighted(_ text: String) {
         guard !text.isEmpty else { return }
         let shouldAutoScroll = isNearBottom()
-        let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
         let attributed = NSMutableAttributedString()
 
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -336,8 +465,9 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
             guard !line.isEmpty else { continue }
             let color = logColor(for: line)
             attributed.append(NSAttributedString(string: line, attributes: [
-                .font: font,
-                .foregroundColor: color
+                .font: Self.logFont,
+                .foregroundColor: color,
+                .paragraphStyle: Self.logParagraphStyle
             ]))
         }
 
@@ -348,6 +478,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         if shouldAutoScroll {
             textView.scrollToEndOfDocument(nil)
         }
+        updateJumpButtonVisibility()
     }
 
     /// Keeps NSTextView memory strictly bounded during multi-day runs.
@@ -362,12 +493,12 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
     private func logColor(for line: String) -> NSColor {
         if line.contains("[Bistre]") {
-            return NSColor(calibratedRed: 0.85, green: 0.62, blue: 0.45, alpha: 1.0) // Warm Bistre highlight
+            return NSColor(calibratedRed: 0.85, green: 0.62, blue: 0.45, alpha: 1.0)
         }
-        if line.contains("::ERROR") || line.contains("Traceback") || line.contains("Exception") || line.contains("error:") {
+        if ConsoleLogLevelFilter.isError(line) {
             return NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.42, alpha: 1.0)
         }
-        if line.contains("::WARNING") || line.contains("WARNING -->") {
+        if ConsoleLogLevelFilter.isWarning(line) {
             return NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.40, alpha: 1.0)
         }
         if line.contains("::INFO") {
@@ -380,6 +511,26 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         let visibleRect = scrollView.documentVisibleRect
         let contentHeight = textView.bounds.height
         return (contentHeight - visibleRect.maxY) < 80
+    }
+
+    private func updateJumpButtonVisibility() {
+        let hasScrollableContent = textView.bounds.height > scrollView.contentView.bounds.height + 120
+        jumpToBottomBtn.isHidden = !hasScrollableContent || isNearBottom()
+    }
+
+    @objc private func handleScrollBoundsChanged() {
+        updateJumpButtonVisibility()
+    }
+
+    @objc private func handleJumpToBottom() {
+        textView.scrollToEndOfDocument(nil)
+        jumpToBottomBtn.isHidden = true
+    }
+
+    @objc private func handleLevelFilterChanged() {
+        levelFilter = ConsoleLogLevelFilter(rawValue: levelControl.selectedSegment) ?? .all
+        isDirty = false
+        renderFullSnapshot()
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -395,6 +546,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
     }
 
+    @objc private func handleShowMoreMenu() {
+        let origin = NSPoint(x: 0, y: moreBtn.bounds.height + 4)
+        moreMenu.popUp(positioning: nil, at: origin, in: moreBtn)
+    }
+
     @objc private func handleOpenMain() { onOpenMainWindow?() }
     @objc private func handleOpenTerm() { onOpenTerminal?() }
     @objc private func handleToggle() { onToggleService?() }
@@ -402,15 +558,16 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
     @objc private func handleCopyDiagnostics() {
         onCopyDiagnostics?()
-        copyDiagBtn.image = symbolImage("checkmark", color: .systemGreen, size: 13)
+        moreBtn.image = symbolImage("checkmark", color: .systemGreen, size: 13)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.copyDiagBtn.image = self?.symbolImage("doc.on.clipboard", size: 13)
+            self?.moreBtn.image = self?.symbolImage("ellipsis.circle", size: 13)
         }
     }
 
     @objc private func handleClear() {
         logBuffer.clear()
         textView.string = ""
+        jumpToBottomBtn.isHidden = true
     }
 
     @objc private func handleRevealLog() {

@@ -39,6 +39,10 @@ Bistre is a native macOS companion shell for local InvokeAI workloads that satur
    - After local edits, run only the affected test suite: `swift test --filter <SuiteName>` (or skip tests and run `swift build` if only UI/HTML changed).
    - Run the full `swift test` only before committing multi-module `BistreCore` changes or preparing a release. Keep test output concise so passed test logs do not pollute context.
 
+## Visual & UI Design Guardrails
+
+- Follow [docs/DESIGN.md](docs/DESIGN.md) ("Sparkle / Native macOS Whitespace" style anchored by `OnboardingPageHTML` and `LoadingPageHTML`) for all new or updated windows, panels, menus, and inline HTML pages: generous whitespace, native controls, single Bistre ink accent (`#b56d3d`), no emoji in menus, and adaptive dark/light colors.
+
 ## Architecture Guardrails
 
 1. **Keep `BistreCore` UI-free**:

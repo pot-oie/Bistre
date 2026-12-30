@@ -10,6 +10,7 @@ final class InvokeInstallFlow {
     private let mainWindowController: MainWebWindowController
 
     private var lastInstallTargetRoot: String?
+    private var isCheckingBistreUpdate = false
 
     var onStartService: (() -> Void)?
     var onShowConsole: (() -> Void)?
@@ -282,8 +283,17 @@ final class InvokeInstallFlow {
     }
 
     // MARK: - Bistre App Update Flow
-    func checkBistreUpdates() {
-        AppUpdateChecker.checkLatestRelease { result in
+    func checkBistreUpdates(completion: (() -> Void)? = nil) {
+        guard !isCheckingBistreUpdate else {
+            completion?()
+            return
+        }
+        isCheckingBistreUpdate = true
+
+        AppUpdateChecker.checkLatestRelease { [weak self] result in
+            self?.isCheckingBistreUpdate = false
+            completion?()
+
             guard let latest = result.latestVersion else {
                 let alert = NSAlert()
                 alert.messageText = L10n.t("检查更新失败", "Update Check Failed")

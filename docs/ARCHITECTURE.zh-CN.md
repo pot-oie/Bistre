@@ -93,7 +93,7 @@ flowchart TB
 | `Bistre/Web/` | `WebViewBridge.swift` | `WKUIDelegate`、`WKNavigationDelegate`、`WKDownloadDelegate`、`WKScriptMessageHandler`、注入脚本与上传/导出目录独立记忆 | 禁止依赖 InvokeAI 私有 React/CSS 类名 |
 | `Bistre/Web/` | `LoadingPageHTML.swift` / `OnboardingPageHTML.swift` | 无外部依赖的内联 HTML 模板（启动页、安装进度页、错误/端口冲突页、首次引导页） | 禁止硬编码与用户主题冲突的固定背景色 |
 | `Bistre/UI/` | `NonactivatingPanel.swift` | 通用 `.nonactivatingPanel` 浮窗基类，确保辅助窗口不抢占/唤起后台主窗口 | 禁止包含业务逻辑 |
-| `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` | 主菜单栏与 Dock 菜单构建、AppKit 图片剪贴板写入 | 禁止包含服务状态机逻辑 |
+| `Bistre/UI/` | `MenuBuilder.swift` / `OutputPasteboard.swift` / `AboutWindowController.swift` | 主菜单栏与 Dock 菜单构建、AppKit 图片剪贴板写入、按需懒创建的原生留白风格「关于 Bistre」版本浮窗（遵循 [DESIGN.md](DESIGN.md)） | 禁止包含服务状态机逻辑 |
 | `Bistre/UI/` | `StatusBarController.swift` | 6 态矢量状态图标绘制、原生分段内存进度条视图（`menuWillOpen` 按需采样）、精简高频一级菜单与「工具与更新」二级菜单 | 禁止在菜单项中混入冗余图标或 emoji |
 | `Bistre/UI/` | `ConsoleWindowController.swift` | 订阅 `LogRingBuffer`、浮窗位置/尺寸记忆、按日志级别着色、关键字实时过滤、实时内存摘要与一键复制诊断报告 | 禁止保存全量无界日志副本 |
 | `Bistre/UI/` | `PreferencesWindowController.swift` | 3 页签原生偏好浮窗（通用 / 引擎与网络 / 高级）、根目录可执行文件实时校验、PyPI/HF 镜像配置、保存并通知重启需求 | 禁止直接重启后端进程（应通过 `onSettingsChanged` 交由协调器） |
@@ -144,7 +144,7 @@ stateDiagram-v2
 ### 5.2 队列状态、智能防休眠与静默信号
 - `ServiceState` 仅描述后端进程健康状态；生图任务进度由 `QueueActivityState`（`idle`、`busy(inProgress, pending)`、`completedUnread(count)`）独立追踪。
 - 当 `QueueActivityState` 为 `.busy` 且开启防休眠保护时，`PowerAssertionManager` 自动持有 `kIOPMAssertionTypePreventUserIdleSystemSleep`，队列清空或退出时自动释放。
-- 菜单栏 18×18pt 信号点对应 6 种状态：已停止（42% 线框无点）、启停中（琥珀呼吸）、运行空闲（苹果绿常亮）、生图中（天蓝呼吸）、后台完成待查看（Bistre 焦糖金常亮）、错误/端口冲突（珊瑚红常亮）。
+- 菜单栏 18×18pt 极简水墨禅圆图标（粗细渐变、右下 45° 缺口自然怀抱信号点）搭配 6 态信号点：已停止（42% 禅圆无点）、启停中（琥珀呼吸）、运行空闲（苹果绿常亮）、生图中（天蓝呼吸）、后台完成待查看（Bistre 焦糖金常亮）、错误/端口冲突（珊瑚红常亮）。
 - 仅当主窗口未处于前台时才设置 Dock 静默数字角标（`NSApp.dockTile.badgeLabel`），严禁调用 `requestUserAttention` 弹跳图标，窗口重新激活后自动清零。
 
 ### 5.3 独立非激活辅助浮窗

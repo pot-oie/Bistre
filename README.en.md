@@ -20,7 +20,7 @@
   - **Smart Quit Protection**: Queries `/api/v1/queue/default/status` before quitting—only prompts when generation/queued tasks are active, and exits immediately when idle.
   - **External Process Boundary**: If attached to an externally started InvokeAI server, prompts whether to keep it running or stop it on quit.
 - **Diagnostics, Resource Telemetry & Terminal Workflow**:
-  - **Menu Bar & 6-State Signal Dot**: Minimalist 18×18pt vector viewfinder icon with a 6-state signal dot (stopped, starting/stopping, idle, generating, completed unread, error), native **segmented memory bar view** (tracking managed & external backend process-tree CPU + Metal/MPS unified memory via `ri_phys_footprint`, session peak, total system usage, and Apple Silicon memory pressure), one-click **Copy Latest Image**, and copyable **LAN Access URL** (when `0.0.0.0` sharing is enabled for iPad/mobile), with lower-frequency folder & update actions neatly tucked under a **Tools & Updates** submenu.
+  - **Menu Bar & 6-State Signal Dot**: Minimalist 18×18pt calligraphic Ensō ring icon (whose 45° gap naturally cradles the signal dot) with 6 states (stopped, starting/stopping, idle, generating, completed unread, error), native **segmented memory bar view** (tracking managed & external backend process-tree CPU + Metal/MPS unified memory via `ri_phys_footprint`, session peak, total system usage, and Apple Silicon memory pressure), one-click **Copy Latest Image**, and copyable **LAN Access URL** (when `0.0.0.0` sharing is enabled for iPad/mobile), with lower-frequency folder, update, and About version entries neatly tucked under a **Tools & Updates** submenu.
   - **Built-in InvokeAI Installer, Updater & Mirror Acceleration**:
     - **One-Click Fresh Install**: If no local InvokeAI is detected on first launch, the onboarding page lets you optionally pick PyPI/HF mirrors and install a standard Python 3.12 `.venv` InvokeAI environment from scratch (prefers `uv`, falls back to `pip`)—or connect an existing folder with zero vendor lock-in.
     - **Rate-Limit-Free Version Check**: Queries the configured PyPI mirror (PEP 503 Simple API) or official PyPI JSON API (with GitHub web redirect fallback)—completely avoiding GitHub REST API's 60/h anonymous IP limit on shared proxies.
@@ -83,7 +83,8 @@ Bistre/
 ├── README.en.md                   # English README
 ├── docs/
 │   ├── ARCHITECTURE.md            # Architecture & engineering guidelines (EN)
-│   └── ARCHITECTURE.zh-CN.md      # Architecture & engineering guidelines (ZH)
+│   ├── ARCHITECTURE.zh-CN.md      # Architecture & engineering guidelines (ZH)
+│   └── DESIGN.md                  # Sparkle / Native macOS Whitespace visual design system
 ├── Resources/
 │   ├── Info.plist                 # macOS bundle metadata (dev.bistre.app)
 │   └── AppIcon.icns               # Original light cotton-paper & bistre ink icon
