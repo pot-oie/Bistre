@@ -41,6 +41,8 @@
 
 Download `Bistre-macOS-arm64.zip` from [GitHub Releases](https://github.com/pot-oie/Bistre/releases/latest), unzip it, and drag `Bistre.app` into `/Applications`.
 
+**Upgrading from 1.4.3 or earlier?** Quit Bistre and install the download manually. macOS treats 1.4.4 as a separate app. Reconnect your existing InvokeAI folder during setup and review your preferences.
+
 > **First launch**: Because this community build is not notarized by Apple, right-click `Bistre.app` → **Open** if macOS blocks the first launch, or run `xattr -cr /Applications/Bistre.app` once in Terminal. Future versions update in-app via Sparkle.
 
 ### Option 2: Build from Source

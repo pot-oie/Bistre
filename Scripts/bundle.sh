@@ -11,12 +11,12 @@ case "${1-dev}" in
     dev)
         CONFIG=debug
         NAME="Bistre Dev"
-        IDENTIFIER=dev.bistre.app.dev
+        IDENTIFIER=dev.bistre.invoke.dev
         ;;
     release)
         CONFIG=release
         NAME=Bistre
-        IDENTIFIER=dev.bistre.app
+        IDENTIFIER=dev.bistre.invoke
         ;;
     *) fail "Usage: $0 [dev|release]" ;;
 esac

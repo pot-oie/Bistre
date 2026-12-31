@@ -4,13 +4,13 @@ import Cocoa
 // default to the offline preview even if a production service is listening.
 #if DEBUG
 let isDevPreview = true
-guard Bundle.main.bundleIdentifier != "dev.bistre.app" else {
+guard Bundle.main.bundleIdentifier != "dev.bistre.invoke" else {
     fputs("Use the Bistre Dev bundle for a Debug build.\n", stderr)
     exit(1)
 }
 #else
 let isDevPreview = false
-guard Bundle.main.bundleIdentifier == "dev.bistre.app" else {
+guard Bundle.main.bundleIdentifier == "dev.bistre.invoke" else {
     fputs("Run ./Scripts/bundle.sh release and open dist/Bistre.app.\n", stderr)
     exit(1)
 }

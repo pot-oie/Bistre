@@ -66,7 +66,7 @@ final class AppCoordinator: NSObject {
     private var lastBusySwapCheckAt: Date = .distantPast
     let powerAssertion = PowerAssertionManager()
     private let metricsTracker = ResourceMetricsTracker()
-    private let metricsQueue = DispatchQueue(label: "dev.bistre.app.metrics", qos: .utility)
+    private let metricsQueue = DispatchQueue(label: "dev.bistre.invoke.metrics", qos: .utility)
     private var isSamplingMetrics = false
     private var aboutWindowController: AboutWindowController?
 

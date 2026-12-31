@@ -16,7 +16,7 @@
 
 ## 2. 系统分层架构
 
-> **运行入口**：下图描述正式版（`Release`）架构。`Debug` 构建通过独立的 `DevAppDelegate` 复用同一套窗口与本地页面，并使用独立应用标识（`dev.bistre.app.dev`）、非持久化 WebKit 存储与内存日志，专用于离线预览而不实例化 `AppCoordinator`。
+> **运行入口**：下图描述正式版（`Release`）架构。`Debug` 构建通过独立的 `DevAppDelegate` 复用同一套窗口与本地页面，并使用独立应用标识（`dev.bistre.invoke.dev`）、非持久化 WebKit 存储与内存日志，专用于离线预览而不实例化 `AppCoordinator`。
 
 ```mermaid
 flowchart TB

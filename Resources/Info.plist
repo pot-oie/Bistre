@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>Bistre</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.bistre.app</string>
+    <string>dev.bistre.invoke</string>
     <key>CFBundleName</key>
     <string>Bistre</string>
     <key>CFBundleDisplayName</key>

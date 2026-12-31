@@ -41,6 +41,8 @@
 
 前往 [GitHub Releases](https://github.com/pot-oie/Bistre/releases/latest) 下载 `Bistre-macOS-arm64.zip`，解压后将 `Bistre.app` 拖入 `/Applications` 即可。
 
+**从 1.4.3 或更早版本升级时**，请先退出 Bistre，再按上面的步骤手动安装。macOS 会将 1.4.4 识别为独立应用，请在引导页重新关联已有的 InvokeAI 目录，并检查偏好设置。
+
 > **首次打开提示**：由于开源个人分发暂未经过 Apple 公证，如 macOS 提示“无法验证开发者”，在 `/Applications/Bistre.app` 上右键选择「打开」，或在终端执行一次 `xattr -cr /Applications/Bistre.app`。后续版本可通过应用内 Sparkle 自动更新。
 
 ### 方式二：从源码构建

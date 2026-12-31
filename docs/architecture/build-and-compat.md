@@ -22,8 +22,8 @@
 
 | 阶段 | 命令或操作 | 职责与边界 |
 | :--- | :--- | :--- |
-| 日常调试 | `./Scripts/bundle.sh` 或 `./Scripts/bundle.sh dev` | 构建 Debug 离线预览包至 `dist/Bistre Dev.app`（`dev.bistre.app.dev`），可与正式版并行运行。 |
-| 发版候选 | `./Scripts/bundle.sh release` | 构建 Release 正式候选包至 `dist/Bistre.app`（`dev.bistre.app`，含 Sparkle 更新源），仅输出构建产物。 |
+| 日常调试 | `./Scripts/bundle.sh` 或 `./Scripts/bundle.sh dev` | 构建 Debug 离线预览包至 `dist/Bistre Dev.app`（`dev.bistre.invoke.dev`），可与正式版并行运行。 |
+| 发版候选 | `./Scripts/bundle.sh release` | 构建 Release 正式候选包至 `dist/Bistre.app`（`dev.bistre.invoke`，含 Sparkle 更新源），仅输出构建产物。 |
 | 正式发布 | 主分支 CI 通过后推送经授权的 `vX.Y.Z` 标签 | 仅归档并签名正式包；发布前校验标签、双版本号一致性与 Sparkle 签名。 |
 | 本机升级 | 经用户确认后优先通过 Sparkle 更新，或退出后手动替换 | 升级前应确认队列空闲且画布已保存（队列状态未知时应保留当前会话）；替换后核对安装路径、版本号、菜单栏图标、全局热键与后端归属。 |
 
@@ -37,11 +37,11 @@
 ### 应用启动与菜单栏归属
 
 - **通过 Launch Services 启动**：所有 `.app` 包都应通过访达或 `/usr/bin/open` 按绝对路径启动，让 macOS 为其分配独立的责任进程（Responsible Process）与菜单栏归属。自动化脚本在交互前应先核对运行路径与 Bundle ID，按精确路径定位实例。直接执行 `Contents/MacOS/*` 会继承调用方宿主应用的 TCC 与控制中心归属（即使更换 `HOME` 也无法隔离）。
-- **误归属现象说明**：若直接执行包内二进制，macOS 控制中心可能把 `dev.bistre.app` 写入宿主应用的 `trackedApplications` 菜单栏列表中；此后即使单独启动正式版，宿主应用的菜单栏开关仍会影响 Bistre 图标的显隐。
+- **误归属现象说明**：若直接执行包内二进制，macOS 控制中心可能把 `dev.bistre.invoke` 写入宿主应用的 `trackedApplications` 菜单栏列表中；此后即使单独启动正式版，宿主应用的菜单栏开关仍会影响 Bistre 图标的显隐。
 - **只读排查步骤**：正式版图标缺失时，应先核对运行路径、版本和进程号，再用以下只读命令检查控制中心的归属与屏蔽记录：
 
 ```sh
-/usr/bin/log show --last 24h --style compact --predicate 'process == "ControlCenter" AND (category == "SystemItemMenuBarPreferences" OR category == "appStatusItems") AND eventMessage CONTAINS[c] "dev.bistre.app"'
+/usr/bin/log show --last 24h --style compact --predicate 'process == "ControlCenter" AND (category == "SystemItemMenuBarPreferences" OR category == "appStatusItems") AND eventMessage CONTAINS[c] "dev.bistre.invoke"'
 ```
 
 - **日志判读与处置**：`clientRequestsVisibility: true` 表示应用已正常请求显示；结合 `Adding menu item` 与 `Moving host to blocked list` 可定位实际控制显隐的宿主应用。调整宿主开关前应明确告知其对两个应用的影响，`Unblocking host` 仅代表解除屏蔽而非清除关联；排查与恢复过程应保持正在运行的后端和画布不受干扰，优先采用针对性修复而非重置控制中心全局配置。

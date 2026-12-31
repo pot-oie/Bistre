@@ -390,6 +390,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             fg.setFill()
             enso.fill()
 
+            let echo = NSBezierPath()
+            echo.move(to: NSPoint(x: 7, y: 12.7))
+            echo.curve(to: NSPoint(x: 12.4, y: 7.5),
+                       controlPoint1: NSPoint(x: 3.1, y: 8.3),
+                       controlPoint2: NSPoint(x: 8.6, y: 3.6))
+            echo.curve(to: NSPoint(x: 7, y: 12.7),
+                       controlPoint1: NSPoint(x: 9.1, y: 6.3),
+                       controlPoint2: NSPoint(x: 6, y: 9.1))
+            echo.fill()
+
             if let dotColor = style.dotColor {
                 // Signal dot rests naturally inside the 45° Ensō gap
                 let dotRect = NSRect(x: 11.9, y: 12.6, width: 4.1, height: 4.1)

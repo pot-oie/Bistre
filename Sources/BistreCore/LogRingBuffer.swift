@@ -12,7 +12,7 @@ public final class LogRingBuffer {
 
     private var fileHandle: FileHandle?
     private var currentFileBytes: UInt64 = 0
-    private let fileQueue = DispatchQueue(label: "dev.bistre.app.logwriter", qos: .utility)
+    private let fileQueue = DispatchQueue(label: "dev.bistre.invoke.logwriter", qos: .utility)
     private var logFilePath: String?
 
     private var subscribers: [UUID: (String) -> Void] = [:]
