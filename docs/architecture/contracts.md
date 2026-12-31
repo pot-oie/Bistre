@@ -1,10 +1,12 @@
 # Bistre 关键契约与技术约束
 
-本文档记录跨层通信协议、进程生命周期边界与本地文件改写契约。顶层概览见 [ARCHITECTURE.zh-CN.md](../ARCHITECTURE.zh-CN.md) / [ARCHITECTURE.md](../ARCHITECTURE.md)。
+本文档记录跨层通信协议、进程生命周期边界与本地文件改写契约。顶层概览见 [ARCHITECTURE.md](../ARCHITECTURE.md)。
 
 ---
 
 ## 1. JS ↔ Swift 桥接协议（`window.webkit.messageHandlers.invokeNative`）
+
+> 下表为正式版（`Release`）的动作契约。`Debug` 离线预览入口仅将桥接消息路由到本地预览页、临时设置面板与内存日志控制台（其中安装/选目录动作回到预览首页，重试动作切回启动页）。
 
 只接受当前 WebView 主框架的 `{ action: String, ... }` 消息。工作台须匹配当前运行会话的源，仅限主题、就绪、Blob 导出与队列计数。非持久化临时页按角色授权，安装页只允许查看日志与取消。
 

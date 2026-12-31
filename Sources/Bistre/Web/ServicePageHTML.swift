@@ -1,7 +1,7 @@
 import BistreCore
 import Foundation
 
-enum ServicePageKind { case stopped, paused, conflict, failed, disconnected }
+enum ServicePageKind { case stopped, paused, conflict, failed, disconnected, preview }
 
 enum ServicePageHTML {
     static func render(kind: ServicePageKind, title: String, detail: String, settings: Bool, resume: Bool) -> String {
@@ -20,7 +20,11 @@ enum ServicePageHTML {
         }
         var controls = [String]()
         if kind == .conflict { controls.append(button(L10n.t("更改端口", "Change Port"), "openPrefs", primary: true)) }
-        controls.append(button(retry, action, primary: kind != .conflict))
+        if kind == .preview {
+            controls.append(button(L10n.t("预览启动页", "Preview Startup"), "restart", primary: true))
+        } else {
+            controls.append(button(retry, action, primary: kind != .conflict))
+        }
         if settings && kind != .conflict { controls.append(button(L10n.t("偏好设置", "Settings"), "openPrefs")) }
         let text = LoadingPageHTML.escapeHTML(String(detail.prefix(4096)))
         let description = failure && !text.isEmpty ? """

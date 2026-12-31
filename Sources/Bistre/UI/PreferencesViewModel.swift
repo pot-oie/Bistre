@@ -74,14 +74,15 @@ final class PreferencesViewModel: ObservableObject {
                 downloadProxy, extraLaunchArgs] + flags.map { String($0) }
     }
     var hasEdits: Bool {
-        resetRequested || (yamlLoaded && baseline != formValues) || preferenceValues != initialPreferences ||
+        if isDevPreview { return false }
+        return resetRequested || (yamlLoaded && baseline != formValues) || preferenceValues != initialPreferences ||
         initialRoot != invokeRoot || initialTerminal != preferredTerminal
     }
     private var baseline: [String: String] = [:]
     private var resetRequested = false
     private var revision = UUID()
     private var pendingLoad: DispatchWorkItem?
-    var canSave: Bool { isRootValid && yamlLoaded && !isSaving && !isPatchingLocale }
+    var canSave: Bool { !isDevPreview && isRootValid && yamlLoaded && !isSaving && !isPatchingLocale }
     var rootPath: String {
         (invokeRoot.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
     }
@@ -99,13 +100,13 @@ final class PreferencesViewModel: ObservableObject {
         appLanguage = cfg.appLanguage
         preferredTerminal = cfg.storedTerminal ?? .terminal
         compactTitlebar = cfg.compactTitlebar
-        globalHotkeyEnabled = cfg.globalHotkeyEnabled
+        globalHotkeyEnabled = !isDevPreview && cfg.globalHotkeyEnabled
         preventSleepWhileBusy = cfg.preventSleepWhileBusy
         smartQuitProtection = cfg.smartQuitProtection
-        autoCheckUpdates = cfg.autoCheckUpdates
-        launchAtLogin = cfg.launchAtLogin
+        autoCheckUpdates = !isDevPreview && cfg.autoCheckUpdates
+        launchAtLogin = !isDevPreview && cfg.launchAtLogin
 
-        invokeRoot = cfg.invokeRoot
+        invokeRoot = isDevPreview ? "~/Bistre Dev" : cfg.invokeRoot
         portText = String(cfg.port)
         allowLANAccess = cfg.allowLANAccess
         pypiMirrorPreset = cfg.pypiMirrorPreset
@@ -120,7 +121,7 @@ final class PreferencesViewModel: ObservableObject {
         initialRoot = invokeRoot
         initialTerminal = preferredTerminal
         initialPreferences = preferenceValues
-        if cfg.storedTerminal == nil {
+        if !isDevPreview && cfg.storedTerminal == nil {
             let ticket = revision
             EngineSettings.io.async { [weak self] in
                 let detected = cfg.preferredTerminal
@@ -141,6 +142,11 @@ final class PreferencesViewModel: ObservableObject {
     }
 
     private func scheduleLoad() {
+        if isDevPreview {
+            applyYamlValues([:])
+            yamlLoaded = true
+            return
+        }
         pendingLoad?.cancel()
         revision = UUID()
         let ticket = revision

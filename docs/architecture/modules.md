@@ -1,9 +1,10 @@
 # Bistre 模块职责清单
 
-本文档记录 `Sources/` 下各模块的职责与边界约定。顶层分层与状态机见 [ARCHITECTURE.zh-CN.md](../ARCHITECTURE.zh-CN.md) / [ARCHITECTURE.md](../ARCHITECTURE.md)。
+本文档记录 `Sources/` 下各模块的职责与边界约定。顶层分层与状态机见 [ARCHITECTURE.md](../ARCHITECTURE.md)。
 
 | 目录 | 模块 | 负责 | 禁止 |
 | :--- | :--- | :--- | :--- |
+| `Bistre/App/` | `main.swift` / `DevAppDelegate.swift` | 按编译配置选择运行入口；`Debug` 使用独立的离线预览菜单、真实 UI 视图与内存日志 | 在离线预览中触达正式后端、系统状态栏、全局热键、安装目录或更新流程 |
 | `Bistre/App/` | `AppDelegate.swift` | 承接 macOS 系统生命周期回调并转发给 `AppCoordinator` | 包含任何业务逻辑或 UI 构建 |
 | `Bistre/App/` | `AppCoordinator+Lifecycle.swift` / `AppCoordinator+Wiring.swift` / `AppCoordinator+Utilities.swift` / `AppCoordinator.swift` | 维护唯一 `ServiceState`、串联模块回调、处理启动/休眠/退出与资源同步流程 | 直接操作底层 `Process`、`URLSession`、`WKWebView` 或堆砌菜单/安装弹窗 |
 | `Bistre/App/` | `LogPresentation.swift` | 后台解析进度、合并待展示的告警和步骤 | 在后台调用 AppKit |

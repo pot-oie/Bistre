@@ -304,19 +304,22 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
     private func rebuildMoreMenu() {
         moreMenu.removeAllItems()
-        let copyDiag = NSMenuItem(title: L10n.t("复制诊断报告", "Copy Diagnostics Report"), action: #selector(handleCopyDiagnostics), keyEquivalent: "")
-        copyDiag.target = self
-        moreMenu.addItem(copyDiag)
+        if !isDevPreview {
+            let copyDiag = NSMenuItem(title: L10n.t("复制诊断报告", "Copy Diagnostics Report"), action: #selector(handleCopyDiagnostics), keyEquivalent: "")
+            copyDiag.target = self
+            moreMenu.addItem(copyDiag)
 
-        let revealLog = NSMenuItem(title: L10n.t("在访达中显示日志文件", "Reveal Log File in Finder"), action: #selector(handleRevealLog), keyEquivalent: "")
-        revealLog.target = self
-        moreMenu.addItem(revealLog)
+            let revealLog = NSMenuItem(title: L10n.t("在访达中显示日志文件", "Reveal Log File in Finder"), action: #selector(handleRevealLog), keyEquivalent: "")
+            revealLog.target = self
+            moreMenu.addItem(revealLog)
 
-        moreMenu.addItem(.separator())
+            moreMenu.addItem(.separator())
 
-        let openTerm = NSMenuItem(title: L10n.t("打开交互终端 (.venv)", "Open Interactive Terminal (.venv)"), action: #selector(handleOpenTerm), keyEquivalent: "")
-        openTerm.target = self
-        moreMenu.addItem(openTerm)
+            let openTerm = NSMenuItem(title: L10n.t("打开交互终端 (.venv)", "Open Interactive Terminal (.venv)"), action: #selector(handleOpenTerm), keyEquivalent: "")
+            openTerm.target = self
+            moreMenu.addItem(openTerm)
+            moreMenu.addItem(.separator())
+        }
 
         let openMain = NSMenuItem(title: L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain), keyEquivalent: "")
         openMain.target = self
@@ -380,6 +383,13 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
     func updateState(_ state: ServiceState) {
         lastState = state
+        if isDevPreview {
+            statusLabel.stringValue = L10n.t("Bistre Dev · 离线预览", "Bistre Dev · Offline Preview")
+            restartBtn.isEnabled = false
+            toggleButton.image = symbolImage("play.fill", size: 12)
+            toggleButton.toolTip = L10n.t("预览启动页", "Preview Startup")
+            return
+        }
         statusLabel.stringValue = state.statusDescription
         switch state {
         case .idle:

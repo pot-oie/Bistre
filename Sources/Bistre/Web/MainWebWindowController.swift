@@ -63,7 +63,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     init() {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = isDevPreview ? .nonPersistent() : .default()
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.addUserScript(WebViewBridge.blobDownloadUserScript)
         config.userContentController.addUserScript(WebViewBridge.themeSyncUserScript)
@@ -574,7 +574,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
             WKWebsiteDataTypeFetchCache,
             WKWebsiteDataTypeOfflineWebApplicationCache,
         ]
-        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
+        webView.configuration.websiteDataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if self.hasLoadedApp {

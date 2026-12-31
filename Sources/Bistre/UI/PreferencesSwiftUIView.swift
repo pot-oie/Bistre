@@ -154,7 +154,11 @@ struct PreferencesRootView: View {
                         }
                     }
                 }
-                if model.isLoadingRoot {
+                .disabled(isDevPreview)
+                if isDevPreview {
+                    Text(L10n.t("离线预览，未连接安装目录。", "Offline preview. No installation connected."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if model.isLoadingRoot {
                     Label(L10n.t("正在检查目录…", "Checking directory…"), systemImage: "folder")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -320,7 +324,7 @@ struct PreferencesRootView: View {
                     Spacer()
                     Button(L10n.t("打开 invokeai.yaml", "Open invokeai.yaml")) {
                         model.openYamlFile()
-                    }
+                    }.disabled(isDevPreview)
                 }
             }
         }
@@ -394,12 +398,12 @@ struct PreferencesRootView: View {
                 HStack {
                     Text(L10n.t("日志目录", "Logs Folder"))
                     Spacer()
-                    Text("~/Library/Logs/Bistre")
+                    Text(isDevPreview ? L10n.t("仅内存", "Memory only") : "~/Library/Logs/Bistre")
                         .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                     Button(L10n.t("在访达中打开", "Reveal")) {
                         model.openLogsFolder()
-                    }
+                    }.disabled(isDevPreview)
                 }
             }
         }
@@ -411,7 +415,10 @@ struct PreferencesRootView: View {
 
     private var footerBar: some View {
         HStack(spacing: 10) {
-            if let error = model.settingsError {
+            if isDevPreview {
+                Text(L10n.t("Bistre Dev · 修改不会保存", "Bistre Dev · Changes are temporary"))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let error = model.settingsError {
                 Text(error).font(.callout).foregroundStyle(.red).lineLimit(2).help(error)
             } else if let feedback = model.saveFeedbackText {
                 HStack(spacing: 5) {

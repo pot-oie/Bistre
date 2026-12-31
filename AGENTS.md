@@ -24,6 +24,15 @@ Bistre is a native macOS companion shell for local InvokeAI workloads that satur
    - Keep `CFBundleShortVersionString` and `CFBundleVersion` identical (`X.Y.Z`, matching `vX.Y.Z` tag). Never publish pre-releases that pollute `appcast.xml`.
    - Only bump `Resources/Info.plist`, create a release commit, and tag/push a `v*` release when explicitly requested by the user.
 
+### Local development alongside active generations
+
+- **Use the offline Dev bundle by default**: Build with `./Scripts/bundle.sh` and open `dist/Bistre Dev.app` by absolute path. This Debug build uses a dedicated bundle ID (`dev.bistre.app.dev`), temporary settings, and memory-only logs, and should stay strictly scoped to offline UI preview without touching production services, system status items, global shortcuts, login items, or updates.
+- **Always launch `.app` bundles via Launch Services**: Start packaged apps through Finder or `/usr/bin/open "$PWD/dist/Bistre Dev.app"` so macOS assigns the app its own responsible process and menu bar attribution (directly executing `Contents/MacOS/*` inherits the caller's TCC/Control Center identity even under a temporary `HOME`). Before interacting with a running instance, verify its exact executable path and bundle ID rather than matching by name or spawning extra copies.
+- **Check Control Center attribution first for missing status icons**: When a menu bar icon disappears, inspect Control Center's attribution and blocking logs before changing code or system preferences; see the [menu bar troubleshooting notes](docs/architecture/build-and-compat.md#menu-bar-attribution).
+- **Respect active InvokeAI generations**: Prefer small incremental builds (with `BISTRE_BUILD_JOBS=1` when resources are busy), keep the user's running production app, queue, and workspace untouched, and quit only the Dev instance you started before rebuilding its bundle.
+- **Isolate production-candidate verification**: `./Scripts/bundle.sh release` stages `dist/Bistre.app` with the real bundle ID (`dev.bistre.app`). Integration checks should run in an isolated user account or after the active production session has safely closed, keeping only one production instance running at a time.
+- **Keep GitHub Releases and local installs separate**: Report the locally installed version alongside any release. Routine upgrades should use Sparkle; replace `/Applications/Bistre.app` only on explicit user request after generation and the current session have ended, then verify the installed path, version, menu bar icon, and global hotkey.
+
 ## Periodic Red-Team Audit
 
 - Follow [docs/AUDIT.md](docs/AUDIT.md). Run a full review every 3–5 completed development batches and before a Minor release. Count each cohesive batch once, regardless of commit count. Combine overlapping reviews.
@@ -33,10 +42,11 @@ Bistre is a native macOS companion shell for local InvokeAI workloads that satur
 
 ## Documentation Sync
 
-- **Public bilingual overviews** (update when user-facing features, settings, menus, shortcuts, or top-level architecture change):
-  - `README.md` (default Chinese) & `README.en.md` (English)
-  - `docs/ARCHITECTURE.md` & `docs/ARCHITECTURE.zh-CN.md`
-- **Internal single-language architecture specs** (update the matching topic file when modules, contracts, or build/release policies change):
+- **Public bilingual entry points** (update when user-facing capabilities, installation steps, shortcuts, or doc links change):
+  - `README.md` (default English) & `README.zh-CN.md` (Chinese)
+  - **README positioning**: Keep both READMEs concise, scannable, and user-facing—lead with benefits, setup, and shortcuts. Do **not** dump implementation details (internal APIs, env vars, buffer/polling parameters, defensive edge cases), dev-only flags, directory trees, or changelog bullets into the README; put those in `docs/architecture/` or release notes and link to them.
+- **Internal single-language Chinese engineering docs** (update the matching document when architecture, modules, contracts, or build/release policies change):
+  - `docs/ARCHITECTURE.md`
   - `docs/architecture/modules.md`
   - `docs/architecture/contracts.md`
   - `docs/architecture/build-and-compat.md`

@@ -16,7 +16,8 @@ jobs:
       - name: Run BistreCore unit tests
         run: swift test
 
-      - name: Build and verify bundle
+      - name: Build and verify Dev and Release bundles
         run: |
           chmod +x Scripts/bundle.sh
-          BISTRE_APP_DEST="$PWD/dist/Bistre.app" ./Scripts/bundle.sh
+          ./Scripts/bundle.sh dev
+          ./Scripts/bundle.sh release
