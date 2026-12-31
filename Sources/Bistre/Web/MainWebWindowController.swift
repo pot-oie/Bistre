@@ -36,10 +36,8 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     let webView: InvokeWebView
     private var splashContainer: NSView?
     private var splashWebView: WKWebView?
-    private var updateToastView: UpdateToastView?
-    private var updateToastBottomConstraint: NSLayoutConstraint?
-    private var perfToastView: PerformanceToastView?
-    private var perfToastBottomConstraint: NSLayoutConstraint?
+    lazy var toasts = WindowToasts(host: containerView)
+    private var deferredProgress: (percent: Int, stage: String?, log: String)?
     let bridge = WebViewBridge()
 
     private var hasLoadedApp = false
@@ -60,7 +58,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     var isMainWindowVisible: Bool {
         guard let win = window else { return false }
-        return win.isVisible && !win.isMiniaturized
+        return win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
     }
 
     init() {
@@ -69,6 +67,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.addUserScript(WebViewBridge.blobDownloadUserScript)
         config.userContentController.addUserScript(WebViewBridge.themeSyncUserScript)
+        config.userContentController.addUserScript(WebViewBridge.queueUserScript)
         config.userContentController.add(bridge, name: WebViewBridge.messageHandlerName)
 
         let webView = InvokeWebView(frame: .zero, configuration: config)
@@ -80,6 +79,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.wantsLayer = true
         self.webView = webView
+        bridge.workspace = webView
 
         containerView.wantsLayer = true
         containerView.addSubview(webView)
@@ -195,6 +195,14 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         return false
     }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        toasts.refresh()
+        if isMainWindowVisible, let progress = deferredProgress {
+            deferredProgress = nil
+            updateStartingProgress(percent: progress.percent, stageText: progress.stage, rawLog: progress.log)
+        }
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
         onWindowDidBecomeKey?()
     }
@@ -274,20 +282,26 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Overlay Splash Management
-    private func ensureSplashOverlay() -> WKWebView {
-        if let existing = splashWebView, let existingContainer = splashContainer {
-            existingContainer.isHidden = false
-            existingContainer.alphaValue = 1.0
-            return existing
+    private func ensureSplashOverlay(_ role: WebPageRole = .inactive) -> WKWebView {
+        if bridge.workspaceURL != nil {
+            bridge.workspaceURL = nil
+            webView.stopLoading()
+            webView.loadHTMLString("", baseURL: nil)
         }
-
+        removeSplashImmediately()
         let host = NSView()
         host.translatesAutoresizingMaskIntoConstraints = false
         host.wantsLayer = true
         host.alphaValue = 1.0
 
         let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        if role != .inactive { cfg.userContentController.add(bridge, name: WebViewBridge.messageHandlerName) }
         let overlay = WKWebView(frame: .zero, configuration: cfg)
+        bridge.overlay = overlay
+        bridge.overlayRole = role
+        overlay.navigationDelegate = bridge
+        overlay.pageZoom = currentZoom
         overlay.setValue(false, forKey: "drawsBackground")
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.wantsLayer = true
@@ -312,6 +326,9 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
     private func removeSplashImmediately() {
         revealGeneration &+= 1
         awaitingReveal = false
+        deferredProgress = nil
+        bridge.overlay = nil
+        bridge.overlayRole = .inactive
         splashWebView?.stopLoading()
         splashContainer?.removeFromSuperview()
         splashWebView = nil
@@ -395,6 +412,10 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         guard awaitingReveal, generation == revealGeneration else { return }
         awaitingReveal = false
         guard let overlay = splashWebView, let host = splashContainer else { return }
+        guard isMainWindowVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            removeSplashImmediately()
+            return
+        }
 
         overlay.evaluateJavaScript(
             "if (window.__bistreSetProgress) window.__bistreSetProgress(100, null, '');",
@@ -408,7 +429,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
                   let currentOverlay = self.splashWebView, currentOverlay === overlay else { return }
 
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.26
+                context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 currentHost.animator().alphaValue = 0.0
             }, completionHandler: { [weak self] in
@@ -448,7 +469,7 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         hasLoadedApp = false
         awaitingReveal = false
         highestStartProgress = isResumingVenv ? 28 : 12
-        let overlay = ensureSplashOverlay()
+        let overlay = ensureSplashOverlay(.installing)
         overlay.loadHTMLString(
             LoadingPageHTML.installProgressHTML(
                 title: title,
@@ -462,6 +483,10 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     func updateStartingProgress(percent: Int, stageText: String?, rawLog: String) {
         guard let overlay = splashWebView else { return }
+        guard isMainWindowVisible else {
+            deferredProgress = (max(percent, deferredProgress?.percent ?? 0), stageText ?? deferredProgress?.stage, rawLog)
+            return
+        }
         let clamped = max(highestStartProgress, min(98, percent))
         highestStartProgress = clamped
         let cleanedLog = LogRingBuffer.stripANSI(rawLog)
@@ -477,20 +502,21 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    func showErrorPage(
+    func showServicePage(
+        kind: ServicePageKind = .failed,
         title: String,
         detail: String,
         showPreferencesButton: Bool = false,
         showResumeInstallButton: Bool = false
     ) {
         hasLoadedApp = false
-        removeSplashImmediately()
-        webView.loadHTMLString(
-            LoadingPageHTML.errorHTML(
+        let overlay = ensureSplashOverlay(.error(resumable: showResumeInstallButton))
+        overlay.loadHTMLString(
+            ServicePageHTML.render(kind: kind,
                 title: title,
                 detail: detail,
-                showPreferencesButton: showPreferencesButton,
-                showResumeInstallButton: showResumeInstallButton
+                settings: showPreferencesButton,
+                resume: showResumeInstallButton
             ),
             baseURL: nil
         )
@@ -498,11 +524,14 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
 
     func showOnboardingPage(currentPath: String) {
         hasLoadedApp = false
-        removeSplashImmediately()
-        webView.loadHTMLString(LoadingPageHTML.onboardingHTML(currentPath: currentPath), baseURL: nil)
+        let overlay = ensureSplashOverlay(.onboarding)
+        overlay.loadHTMLString(LoadingPageHTML.onboardingHTML(currentPath: currentPath), baseURL: nil)
     }
 
-    func loadInvokeAppIfNeeded(force: Bool = false) {
+    func loadInvokeAppIfNeeded(at url: URL, force: Bool = false) {
+        deferredProgress = nil
+        bridge.workspaceURL = url
+        bridge.overlayRole = .inactive
         if hasLoadedApp && !force {
             return
         }
@@ -529,14 +558,12 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         }
 
         // Load InvokeAI silently behind the splash overlay
-        webView.load(URLRequest(url: ConfigStore.shared.baseURL))
+        webView.load(URLRequest(url: url))
     }
 
     func reload() {
         if hasLoadedApp {
             webView.reload()
-        } else {
-            loadInvokeAppIfNeeded(force: true)
         }
     }
 
@@ -552,8 +579,6 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
                 guard let self else { return }
                 if self.hasLoadedApp {
                     self.webView.reloadFromOrigin()
-                } else {
-                    self.loadInvokeAppIfNeeded(force: true)
                 }
             }
         }
@@ -576,147 +601,11 @@ final class MainWebWindowController: NSWindowController, NSWindowDelegate {
         currentZoom = rounded
         ConfigStore.shared.webPageZoom = Double(rounded)
         webView.pageZoom = rounded
+        splashWebView?.pageZoom = rounded
         onZoomChanged?(currentZoomPercent)
     }
 
     func setWebInspectorEnabled(_ enabled: Bool) {
         webView.isInspectable = enabled
-    }
-
-    // MARK: - In-App Update Toast
-    func showUpdateToast(
-        title: String,
-        subtitle: String,
-        actionTitle: String,
-        onAction: @escaping () -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        dismissUpdateToast(animated: false)
-
-        let toast = UpdateToastView()
-        toast.configure(title: title, subtitle: subtitle, actionTitle: actionTitle)
-        toast.onAction = { [weak self] in
-            self?.dismissUpdateToast(animated: true)
-            onAction()
-        }
-        toast.onDismiss = { [weak self] in
-            self?.dismissUpdateToast(animated: true)
-            onDismiss()
-        }
-        toast.alphaValue = 0
-
-        containerView.addSubview(toast)
-        let bottomConstraint = toast.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -10)
-        NSLayoutConstraint.activate([
-            toast.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -18),
-            bottomConstraint
-        ])
-        containerView.layoutSubtreeIfNeeded()
-
-        self.updateToastView = toast
-        self.updateToastBottomConstraint = bottomConstraint
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.20
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            toast.animator().alphaValue = 1.0
-            bottomConstraint.animator().constant = -18
-        }
-    }
-
-    func dismissUpdateToast(animated: Bool = true) {
-        guard let toast = updateToastView else { return }
-        let bottomConstraint = updateToastBottomConstraint
-        updateToastView = nil
-        updateToastBottomConstraint = nil
-
-        if !animated {
-            toast.removeFromSuperview()
-            return
-        }
-
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            toast.animator().alphaValue = 0
-            bottomConstraint?.animator().constant = -10
-        }, completionHandler: {
-            toast.removeFromSuperview()
-        })
-    }
-
-    // MARK: - In-App Performance Warning Toast
-    func showPerformanceWarningToast(
-        warning: PerformanceWarning,
-        onOpenConfig: @escaping () -> Void,
-        onOpenLogs: @escaping () -> Void
-    ) {
-        if let existing = perfToastView {
-            existing.configure(warning: warning)
-            existing.onOpenConfig = { [weak self] in
-                self?.dismissPerformanceWarningToast(animated: true)
-                onOpenConfig()
-            }
-            existing.onOpenLogs = { [weak self] in
-                self?.dismissPerformanceWarningToast(animated: true)
-                onOpenLogs()
-            }
-            return
-        }
-
-        let toast = PerformanceToastView()
-        toast.configure(warning: warning)
-        toast.onOpenConfig = { [weak self] in
-            self?.dismissPerformanceWarningToast(animated: true)
-            onOpenConfig()
-        }
-        toast.onOpenLogs = { [weak self] in
-            self?.dismissPerformanceWarningToast(animated: true)
-            onOpenLogs()
-        }
-        toast.onDismiss = { [weak self] in
-            self?.dismissPerformanceWarningToast(animated: true)
-        }
-        toast.alphaValue = 0
-
-        let targetOffset: CGFloat = (updateToastView != nil) ? -92 : -18
-        let bottomConstraint = toast.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: targetOffset + 18)
-        containerView.addSubview(toast)
-        NSLayoutConstraint.activate([
-            toast.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -18),
-            bottomConstraint
-        ])
-        containerView.layoutSubtreeIfNeeded()
-
-        self.perfToastView = toast
-        self.perfToastBottomConstraint = bottomConstraint
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.20
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            toast.animator().alphaValue = 1.0
-            bottomConstraint.animator().constant = targetOffset
-        }
-    }
-
-    func dismissPerformanceWarningToast(animated: Bool = true) {
-        guard let toast = perfToastView else { return }
-        let bottomConstraint = perfToastBottomConstraint
-        perfToastView = nil
-        perfToastBottomConstraint = nil
-
-        if !animated {
-            toast.removeFromSuperview()
-            return
-        }
-
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            toast.animator().alphaValue = 0
-            bottomConstraint?.animator().constant = -10
-        }, completionHandler: {
-            toast.removeFromSuperview()
-        })
     }
 }

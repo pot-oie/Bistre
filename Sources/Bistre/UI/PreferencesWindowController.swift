@@ -4,6 +4,10 @@ import SwiftUI
 
 /// Thin `NonactivatingPanel` host for the modern SwiftUI grouped-card Settings UI.
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
+    var hasPendingWrite: Bool { viewModel.isSaving || viewModel.isPatchingLocale }
+    var canModifyInstallation: () -> Bool = { true } {
+        didSet { viewModel.canModifyInstallation = canModifyInstallation }
+    }
     private let viewModel = PreferencesViewModel()
     private let panelWidth: CGFloat = 560
     private let panelHeight: CGFloat = 610
@@ -36,8 +40,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         viewModel.onSaveComplete = { [weak self] needsRestart in
             guard let self else { return }
             let backendActive = self.isBackendActiveProvider?() ?? false
-            self.viewModel.saveFeedbackText = (needsRestart && !backendActive)
-                ? L10n.t("设置已保存（下次启动 InvokeAI 生效）", "Saved (applies on next start)")
+            self.viewModel.saveFeedbackText = needsRestart
+                ? L10n.t("已保存，重启 InvokeAI 后生效", "Saved · Applies on restart")
                 : L10n.t("设置已保存", "Settings Saved")
 
             let feedbackToken = UUID()
@@ -62,7 +66,6 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         }
 
         setupContent(in: panel)
-        viewModel.loadFromStore()
     }
 
     required init?(coder: NSCoder) {
@@ -97,6 +100,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         ])
     }
 
+    func updateRunningPort(_ port: Int?) {
+        if viewModel.runningPort != port { viewModel.runningPort = port }
+    }
+
     func selectTabForPreview(_ tab: PreferencesTab) {
         viewModel.selectedTab = tab
     }
@@ -111,7 +118,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func showAndFocus(tab: PreferencesTab? = nil) {
-        viewModel.loadFromStore()
+        if window?.isVisible != true { viewModel.loadFromStore() }
         if let tab = tab {
             viewModel.selectedTab = tab
         }
@@ -127,6 +134,14 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func dismissPanel() {
+        guard !hasPendingWrite else { NSSound.beep(); return }
+        if viewModel.hasEdits {
+            let alert = NSAlert()
+            alert.messageText = L10n.t("放弃未保存的修改？", "Discard unsaved changes?")
+            alert.addButton(withTitle: L10n.t("继续编辑", "Keep Editing"))
+            alert.addButton(withTitle: L10n.t("放弃修改", "Discard Changes"))
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
         window?.orderOut(nil)
     }
 }

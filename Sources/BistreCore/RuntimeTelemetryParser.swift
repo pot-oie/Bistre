@@ -13,7 +13,9 @@ public struct ResidentModelInfo: Equatable {
         self.vramMB = vramMB
     }
 
-    public var formattedSize: String {
+    public var formattedSize: String { Self.format(sizeMB) }
+    public var formattedDeviceSize: String { Self.format(vramMB) }
+    private static func format(_ sizeMB: Double) -> String {
         if sizeMB >= 1024.0 {
             return String(format: "%.1f GB", sizeMB / 1024.0)
         }
@@ -95,8 +97,8 @@ public enum PerformanceWarning: Equatable {
             )
         case .highSwap:
             return L10n.t(
-                "正在频繁读写 SSD 换页，出图会大幅变慢；建议检查引擎配置或取消当前重任务。",
-                "Heavy SSD paging is slowing generation. Check Engine Config or use a lighter model."
+                "当前内存压力较高，可降低生成分辨率或改用较小的模型。",
+                "Memory pressure is elevated. Try a lower resolution or a smaller model."
             )
         }
     }
@@ -226,7 +228,7 @@ public enum RuntimeTelemetryParser {
 /// Thread-safe, bounded runtime telemetry tracker fed incrementally by `LogRingBuffer`.
 public final class RuntimeTelemetryTracker {
     private let lock = NSLock()
-    private var models: [String: ResidentModelInfo] = [:]
+    private var models: [ResidentModelInfo] = []
     private var latestStep: StepProgressSnapshot?
     private var emittedWarningKeys: Set<String> = []
     private let maxTrackedModels = 12
@@ -240,9 +242,6 @@ public final class RuntimeTelemetryTracker {
     }
 
     public func ingest(chunk: String) -> IngestResult {
-        lock.lock()
-        defer { lock.unlock() }
-
         var newWarning: PerformanceWarning?
         var didChangeModels = false
         var parsedStep: StepProgressSnapshot?
@@ -252,28 +251,34 @@ public final class RuntimeTelemetryTracker {
             guard !line.isEmpty else { continue }
 
             if let loaded = RuntimeTelemetryParser.parseLoadedModel(from: line) {
-                models[loaded.key] = loaded
-                if models.count > maxTrackedModels {
-                    // Keep largest/most relevant models bounded
-                    let sorted = models.values.sorted { $0.sizeMB > $1.sizeMB }.prefix(maxTrackedModels)
-                    models = Dictionary(uniqueKeysWithValues: sorted.map { ($0.key, $0) })
-                }
+                lock.lock()
+                models.removeAll { $0.key == loaded.key }
+                models.insert(loaded, at: 0)
+                if models.count > maxTrackedModels { models.removeLast() }
+                lock.unlock()
                 didChangeModels = true
             } else if let unloadedKey = RuntimeTelemetryParser.parseUnloadedModelKey(from: line) {
-                if models.removeValue(forKey: unloadedKey) != nil {
+                lock.lock()
+                if let index = models.firstIndex(where: { $0.key == unloadedKey }) {
+                    models.remove(at: index)
                     didChangeModels = true
                 }
+                lock.unlock()
             } else if let warn = RuntimeTelemetryParser.parseVRAMShortfall(from: line)
                         ?? RuntimeTelemetryParser.parseSDPAWarning(from: line) {
-                if emittedWarningKeys.insert(warn.dedupeKey).inserted {
-                    newWarning = warn
-                }
+                lock.lock()
+                if emittedWarningKeys.insert(warn.dedupeKey).inserted { newWarning = warn }
+                lock.unlock()
             } else if let step = RuntimeTelemetryParser.parseStepProgress(from: line) {
-                latestStep = step
                 parsedStep = step
             }
         }
 
+        if let parsedStep {
+            lock.lock()
+            latestStep = parsedStep
+            lock.unlock()
+        }
         return IngestResult(newWarning: newWarning, didChangeModels: didChangeModels, stepProgress: parsedStep)
     }
 
@@ -294,7 +299,7 @@ public final class RuntimeTelemetryTracker {
     public var topResidentModels: [ResidentModelInfo] {
         lock.lock()
         defer { lock.unlock() }
-        return models.values.sorted { $0.sizeMB > $1.sizeMB }
+        return models
     }
 
     public var currentStepProgress: StepProgressSnapshot? {

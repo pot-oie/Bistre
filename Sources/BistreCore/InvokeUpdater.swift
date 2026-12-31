@@ -37,11 +37,11 @@ public enum InvokeTaskOutcome {
 /// Manages InvokeAI version detection (via PyPI / configured mirror, avoiding GitHub API rate limits),
 /// pre-upgrade SQLite database backup, and live-logged installs/upgrades via `uv` or `pip`.
 public final class InvokeUpdater {
-    private let logBuffer: LogRingBuffer
+    let logBuffer: LogRingBuffer
     private let session: URLSession
-    private let processLock = NSLock()
-    private var activeProcess: Process?
-    private var cancelledFlag = false
+    let processLock = NSLock()
+    var activeProcess: Process?
+    var cancelledFlag = false
     private var _isUpdating = false
 
     public var isUpdating: Bool {
@@ -60,17 +60,19 @@ public final class InvokeUpdater {
 
     public func cancelCurrentTask() {
         processLock.lock()
+        guard _isUpdating, !cancelledFlag else { processLock.unlock(); return }
         cancelledFlag = true
         let proc = activeProcess
         processLock.unlock()
 
-        if let proc = proc, proc.isRunning {
+        DispatchQueue.global(qos: .userInitiated).async { [logBuffer] in
+            guard let proc, proc.isRunning else { return }
             logBuffer.appendSystem("正在取消当前任务（已下载的依赖包缓存将保留，随时可续装）…")
             proc.terminate()
         }
     }
 
-    private func beginTaskIfIdle() -> Bool {
+    func beginTaskIfIdle() -> Bool {
         processLock.lock()
         defer { processLock.unlock() }
         guard !_isUpdating else { return false }
@@ -79,7 +81,7 @@ public final class InvokeUpdater {
         return true
     }
 
-    private var isCancelled: Bool {
+    var isCancelled: Bool {
         processLock.lock()
         defer { processLock.unlock() }
         return cancelledFlag
@@ -97,7 +99,7 @@ public final class InvokeUpdater {
 
             if let mirror = mirrorURL {
                 let sourceLabel = ConfigStore.shared.pypiMirrorPreset == .custom
-                    ? mirror
+                    ? URLComponents(string: mirror)?.host ?? "Custom"
                     : ConfigStore.shared.pypiMirrorPreset.displayName
                 self.fetchLatestFromSimpleIndex(baseIndexURL: mirror) { [weak self] version in
                     if let version = version {
@@ -152,26 +154,25 @@ public final class InvokeUpdater {
         }
     }
 
-    private func detectLocalInstalledVersion() -> String? {
-        let pythonPath = "\(ConfigStore.shared.venvPath)/bin/python"
+    func detectLocalInstalledVersion(root: String = ConfigStore.shared.invokeRoot) -> String? {
+        let pythonPath = "\(root)/.venv/bin/python"
         guard FileManager.default.isExecutableFile(atPath: pythonPath) else { return nil }
 
         let task = Process()
         task.executableURL = URL(fileURLWithPath: pythonPath)
-        task.arguments = ["-c", "import importlib.metadata; print(importlib.metadata.version('invokeai'))"]
+        task.arguments = ["-I", "-c", "import importlib.metadata; print(importlib.metadata.version('invokeai'))"]
         let pipe = Pipe()
         task.standardOutput = pipe
-        task.standardError = Pipe()
+        task.standardError = FileHandle.nullDevice
 
         do {
             try task.run()
         } catch {
             return nil
         }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { return nil }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (out?.isEmpty == false) ? out : nil
     }
@@ -294,7 +295,7 @@ public final class InvokeUpdater {
     public static func classifyProgress(for text: String) -> (Int, String?) {
         let lower = text.lowercased()
         if text.contains("安装成功") || text.contains("已成功更新") || lower.contains("successfully installed") || lower.contains("installed ") {
-            return (94, L10n.t("安装完成，正在准备启动 InvokeAI…", "Install complete, starting InvokeAI…"))
+            return (94, L10n.t("正在核验安装结果…", "Verifying installation…"))
         }
         if lower.contains("installing collected") || lower.contains("building wheel") || lower.contains("prepared ") {
             return (78, L10n.t("正在安装与配置依赖包…", "Installing & configuring packages…"))
@@ -312,9 +313,23 @@ public final class InvokeUpdater {
     }
 
     // MARK: - Pre-Upgrade DB Backup & Upgrade Execution
+    /// Run off the main thread before interrupting a service and again before mutating its environment.
+    public func validateUpgrade(root: String, current: String?, target: String) throws -> String {
+        guard root == ConfigStore.shared.invokeRoot, Self.isStableRelease(target),
+              supportsPython312(root + "/.venv/bin/python"),
+              let installed = detectLocalInstalledVersion(root: root),
+              current == nil || current == installed,
+              SemVer.isVersion(target, newerThan: installed) else {
+            throw SettingsFailure(L10n.t("请确认安装目录、Python 3.12 环境和当前版本，然后重新检查更新。",
+                                         "Verify the directory, Python 3.12 and installed version, then check again."))
+        }
+        return installed
+    }
+
     public func upgradeInvokeAI(
         currentVersion: String?,
-        targetVersion: String?,
+        targetVersion: String,
+        root: String,
         completion: @escaping (InvokeTaskOutcome, String?) -> Void
     ) {
         guard beginTaskIfIdle() else {
@@ -325,45 +340,51 @@ public final class InvokeUpdater {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             let cfg = ConfigStore.shared
-            let pythonPath = "\(cfg.venvPath)/bin/python"
-
-            guard FileManager.default.isExecutableFile(atPath: pythonPath) else {
-                let msg = L10n.t("未找到虚拟环境 Python：\(pythonPath)", "Python executable not found: \(pythonPath)")
-                self.finish(outcome: .failed, message: msg, completion: completion)
+            let venv = root + "/.venv"
+            let pythonPath = venv + "/bin/python"
+            do {
+                let installed = try self.validateUpgrade(root: root, current: currentVersion, target: targetVersion)
+                if let backup = try DatabaseBackup.create(root: root, version: installed,
+                                                          cancelled: { self.isCancelled }) {
+                    self.logBuffer.appendSystem("数据库已备份并校验：\(backup.lastPathComponent)")
+                } else {
+                    self.logBuffer.appendSystem("未发现默认数据库，跳过首次启动前的备份。")
+                }
+            } catch {
+                self.logBuffer.appendSystem(error.localizedDescription)
+                self.finish(outcome: self.isCancelled ? .cancelled : .failed,
+                            message: self.isCancelled ? nil : error.localizedDescription, completion: completion)
                 return
             }
 
-            // 1. Backup databases/invokeai.db before upgrading
-            self.backupDatabaseIfPresent(invokeRoot: cfg.invokeRoot, oldVersion: currentVersion ?? "unknown")
-
             // 2. Choose `uv` if available, else fallback to `.venv/bin/python -m pip`
-            let uvPath = self.findUVExecutable(venvPath: cfg.venvPath)
+            let uvPath = self.findUVExecutable(venvPath: venv)
             let executable: String
             var args: [String] = []
             if let uv = uvPath {
                 executable = uv
-                args = ["pip", "install", "--python", pythonPath, "--upgrade", "invokeai"]
+                args = ["pip", "install", "--python", pythonPath, "--upgrade", "invokeai==\(targetVersion)"]
                 if let mirror = cfg.effectivePyPIIndexURL {
                     args.append(contentsOf: ["--index-url", mirror])
                 }
-                self.logBuffer.appendSystem("使用 uv 升级 InvokeAI\(targetVersion.map { "至 v\($0)" } ?? "")…")
+                self.logBuffer.appendSystem("使用 uv 升级 InvokeAI 至 v\(targetVersion)…")
             } else {
                 executable = pythonPath
-                args = ["-m", "pip", "install", "--upgrade", "invokeai"]
+                args = ["-m", "pip", "install", "--upgrade", "invokeai==\(targetVersion)"]
                 if let mirror = cfg.effectivePyPIIndexURL {
                     args.append(contentsOf: ["--index-url", mirror])
                 }
-                self.logBuffer.appendSystem("使用 pip 升级 InvokeAI\(targetVersion.map { "至 v\($0)" } ?? "")…")
+                self.logBuffer.appendSystem("使用 pip 升级 InvokeAI 至 v\(targetVersion)…")
             }
             if let mirror = cfg.effectivePyPIIndexURL {
-                self.logBuffer.appendSystem("PyPI 镜像源：\(mirror)")
+                self.logBuffer.appendSystem("PyPI 镜像源：\(URLComponents(string: mirror)?.host ?? "Custom")")
             }
 
-            let env = self.buildPackageManagerEnv(venvDir: cfg.venvPath)
+            let env = self.buildPackageManagerEnv(venvDir: venv)
             let exitCode = self.runStreamingProcess(
                 executable: executable,
                 arguments: args,
-                cwd: cfg.invokeRoot,
+                cwd: root,
                 env: env
             )
 
@@ -378,7 +399,10 @@ public final class InvokeUpdater {
             }
 
             if exitCode == 0 {
-                let newVersion = self.detectLocalInstalledVersion() ?? targetVersion ?? ""
+                guard let newVersion = self.detectLocalInstalledVersion(root: root), newVersion == targetVersion else {
+                    self.finish(outcome: .failed, message: L10n.t("无法核实已安装的目标版本，请查看日志。", "Unable to verify installed version. Check Live Logs."), completion: completion)
+                    return
+                }
                 let msg = newVersion.isEmpty
                     ? L10n.t("InvokeAI 更新完成。", "InvokeAI upgrade completed.")
                     : L10n.t("InvokeAI 已成功更新至 v\(newVersion)。", "InvokeAI upgraded to v\(newVersion).")
@@ -395,17 +419,20 @@ public final class InvokeUpdater {
         }
     }
 
-    private func finish(outcome: InvokeTaskOutcome, message: String?, completion: @escaping (InvokeTaskOutcome, String?) -> Void) {
-        processLock.lock()
-        _isUpdating = false
-        processLock.unlock()
+    static func isStableRelease(_ version: String) -> Bool {
+        version.range(of: #"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$"#, options: .regularExpression) != nil
+    }
 
+    func finish(outcome: InvokeTaskOutcome, message: String?, completion: @escaping (InvokeTaskOutcome, String?) -> Void) {
         DispatchQueue.main.async {
+            self.processLock.lock()
+            self._isUpdating = false
+            self.processLock.unlock()
             completion(outcome, message)
         }
     }
 
-    private func buildPackageManagerEnv(venvDir: String) -> [String: String] {
+    func buildPackageManagerEnv(venvDir: String) -> [String: String] {
         let cfg = ConfigStore.shared
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
@@ -422,268 +449,4 @@ public final class InvokeUpdater {
         return env
     }
 
-    // MARK: - Fresh Installation from Onboarding (Supports Venv & Cache Resume)
-    public func installInvokeAI(
-        into targetRoot: String,
-        completion: @escaping (InvokeTaskOutcome, String?) -> Void
-    ) {
-        guard beginTaskIfIdle() else {
-            completion(.failed, L10n.t("已有安装或更新任务正在进行中。", "An install or update task is already running."))
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            let fm = FileManager.default
-            let cfg = ConfigStore.shared
-            let venvDir = "\(targetRoot)/.venv"
-            let venvPython = "\(venvDir)/bin/python"
-            let invokeBin = "\(venvDir)/bin/invokeai-web"
-
-            do {
-                if !fm.fileExists(atPath: targetRoot) {
-                    try fm.createDirectory(atPath: targetRoot, withIntermediateDirectories: true)
-                }
-            } catch {
-                let msg = L10n.t("无法创建安装目录：\(error.localizedDescription)", "Could not create directory: \(error.localizedDescription)")
-                self.logBuffer.appendSystem(msg)
-                self.finish(outcome: .failed, message: msg, completion: completion)
-                return
-            }
-
-            let env = self.buildPackageManagerEnv(venvDir: venvDir)
-            let mirrorURL = cfg.effectivePyPIIndexURL
-            let hasExistingVenv = fm.isExecutableFile(atPath: venvPython)
-
-            self.logBuffer.appendSystem("开始安装 InvokeAI 至：\(targetRoot)")
-            if let mirror = mirrorURL {
-                self.logBuffer.appendSystem("已启用 PyPI 镜像源：\(mirror)")
-            }
-            if let hf = cfg.effectiveHFEndpoint {
-                self.logBuffer.appendSystem("已启用模型镜像 (HF_ENDPOINT)：\(hf)")
-            }
-
-            if let uvPath = self.findUVExecutable(venvPath: venvDir) {
-                if hasExistingVenv {
-                    self.logBuffer.appendSystem("[Resume] 检测到已有 .venv 虚拟环境，跳过创建并复用已下载缓存继续安装…")
-                } else {
-                    self.logBuffer.appendSystem("检测到 uv (\(uvPath))，正在创建 Python 3.12 虚拟环境…")
-                    let venvCode = self.runStreamingProcess(
-                        executable: uvPath,
-                        arguments: ["venv", "--python", "3.12", venvDir],
-                        cwd: targetRoot,
-                        env: env
-                    )
-                    if self.isCancelled {
-                        let msg = L10n.t("已取消安装，已下载内容已保留在本地缓存，可随时继续。", "Install cancelled. Downloaded files are cached for resume.")
-                        self.logBuffer.appendSystem(msg)
-                        self.finish(outcome: .cancelled, message: msg, completion: completion)
-                        return
-                    }
-                    guard venvCode == 0 else {
-                        let msg = L10n.t(
-                            "创建 Python 3.12 虚拟环境失败 (exit code: \(venvCode))，请查看实时日志。",
-                            "Failed to create Python 3.12 venv (exit code: \(venvCode)). Check Live Logs."
-                        )
-                        self.logBuffer.appendSystem(msg)
-                        self.finish(outcome: .failed, message: msg, completion: completion)
-                        return
-                    }
-                }
-
-                self.logBuffer.appendSystem("虚拟环境就绪，正在通过 uv 安装 invokeai（自动复用本地 wheel 缓存）…")
-                var installArgs = ["pip", "install", "--python", venvPython, "invokeai"]
-                if let mirror = mirrorURL {
-                    installArgs.append(contentsOf: ["--index-url", mirror])
-                }
-                let installCode = self.runStreamingProcess(
-                    executable: uvPath,
-                    arguments: installArgs,
-                    cwd: targetRoot,
-                    env: env
-                )
-                if self.isCancelled {
-                    let msg = L10n.t("已取消安装。已创建的 .venv 与已下载的依赖包均已保留缓存，点击「继续安装」可自动跳过已完成部分。", "Install cancelled. Your .venv and downloaded packages are cached for resume.")
-                    self.logBuffer.appendSystem(msg)
-                    self.finish(outcome: .cancelled, message: msg, completion: completion)
-                    return
-                }
-                guard installCode == 0 else {
-                    let msg = L10n.t(
-                        "通过 uv 安装 InvokeAI 失败 (exit code: \(installCode))。已下载的依赖包已保留缓存，可点击「继续安装」或切换 PyPI 镜像后重试。",
-                        "Failed to install InvokeAI via uv (exit code: \(installCode)). Downloaded packages are cached—click Resume or switch PyPI mirror."
-                    )
-                    self.logBuffer.appendSystem(msg)
-                    self.finish(outcome: .failed, message: msg, completion: completion)
-                    return
-                }
-            } else if let sysPython = self.findSystemPython3() {
-                if hasExistingVenv {
-                    self.logBuffer.appendSystem("[Resume] 检测到已有 .venv 虚拟环境，跳过创建并复用 pip 缓存继续安装…")
-                } else {
-                    self.logBuffer.appendSystem("未检测到 uv，使用 \(sysPython) 创建虚拟环境（建议安装 uv 以获得更快体验）…")
-                    let venvCode = self.runStreamingProcess(
-                        executable: sysPython,
-                        arguments: ["-m", "venv", venvDir],
-                        cwd: targetRoot,
-                        env: env
-                    )
-                    if self.isCancelled {
-                        let msg = L10n.t("已取消安装，可随时重新继续。", "Install cancelled.")
-                        self.logBuffer.appendSystem(msg)
-                        self.finish(outcome: .cancelled, message: msg, completion: completion)
-                        return
-                    }
-                    guard venvCode == 0 else {
-                        let msg = L10n.t(
-                            "创建虚拟环境失败 (exit code: \(venvCode))，建议先通过 Homebrew 安装 uv (brew install uv)。",
-                            "Failed to create venv (exit code: \(venvCode)). Installing uv (brew install uv) is recommended."
-                        )
-                        self.logBuffer.appendSystem(msg)
-                        self.finish(outcome: .failed, message: msg, completion: completion)
-                        return
-                    }
-                }
-
-                self.logBuffer.appendSystem("虚拟环境就绪，正在通过 pip 安装 invokeai（自动复用本地缓存）…")
-                var installArgs = ["-m", "pip", "install", "invokeai"]
-                if let mirror = mirrorURL {
-                    installArgs.append(contentsOf: ["--index-url", mirror])
-                }
-                let installCode = self.runStreamingProcess(
-                    executable: venvPython,
-                    arguments: installArgs,
-                    cwd: targetRoot,
-                    env: env
-                )
-                if self.isCancelled {
-                    let msg = L10n.t("已取消安装。已下载的依赖包已保留缓存，点击「继续安装」可自动续传。", "Install cancelled. Downloaded packages are cached for resume.")
-                    self.logBuffer.appendSystem(msg)
-                    self.finish(outcome: .cancelled, message: msg, completion: completion)
-                    return
-                }
-                guard installCode == 0 else {
-                    let msg = L10n.t(
-                        "通过 pip 安装 InvokeAI 失败 (exit code: \(installCode))。已下载的依赖包已保留缓存，可点击「继续安装」或切换 PyPI 镜像后重试。",
-                        "Failed to install InvokeAI via pip (exit code: \(installCode)). Downloaded packages are cached—click Resume or switch PyPI mirror."
-                    )
-                    self.logBuffer.appendSystem(msg)
-                    self.finish(outcome: .failed, message: msg, completion: completion)
-                    return
-                }
-            } else {
-                let msg = L10n.t(
-                    "未在本机找到 uv 或 Python 3。请先在终端运行 `brew install uv` 后重试一键安装。",
-                    "Neither uv nor Python 3 was found. Please run `brew install uv` in Terminal and try again."
-                )
-                self.logBuffer.appendSystem(msg)
-                self.finish(outcome: .failed, message: msg, completion: completion)
-                return
-            }
-
-            guard fm.isExecutableFile(atPath: invokeBin) else {
-                let msg = L10n.t(
-                    "安装完成但未找到 \(invokeBin)，请查看实时日志确认安装详情。",
-                    "Install finished but \(invokeBin) was not found. Check Live Logs."
-                )
-                self.logBuffer.appendSystem(msg)
-                self.finish(outcome: .failed, message: msg, completion: completion)
-                return
-            }
-
-            self.logBuffer.appendSystem("InvokeAI 安装成功，即将自动启动服务！")
-            self.finish(
-                outcome: .succeeded,
-                message: L10n.t("InvokeAI 安装完成。", "InvokeAI installed successfully."),
-                completion: completion
-            )
-        }
-    }
-
-    private func runStreamingProcess(
-        executable: String,
-        arguments: [String],
-        cwd: String,
-        env: [String: String]
-    ) -> Int32 {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executable)
-        proc.arguments = arguments
-        proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        proc.environment = env
-
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let str = String(data: data, encoding: .utf8) else { return }
-            self?.logBuffer.append(str)
-        }
-
-        processLock.lock()
-        activeProcess = proc
-        processLock.unlock()
-
-        defer {
-            pipe.fileHandleForReading.readabilityHandler = nil
-            processLock.lock()
-            if activeProcess === proc {
-                activeProcess = nil
-            }
-            processLock.unlock()
-        }
-
-        do {
-            try proc.run()
-        } catch {
-            logBuffer.appendSystem("进程启动失败：\(error.localizedDescription)")
-            return -1
-        }
-        proc.waitUntilExit()
-        return proc.terminationStatus
-    }
-
-    private func findSystemPython3() -> String? {
-        let candidates = [
-            "/opt/homebrew/bin/python3.12",
-            "/usr/local/bin/python3.12",
-            "/opt/homebrew/bin/python3.11",
-            "/usr/local/bin/python3.11",
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3",
-            "/usr/bin/python3"
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    private func findUVExecutable(venvPath: String) -> String? {
-        let candidates = [
-            "\(venvPath)/bin/uv",
-            "/opt/homebrew/bin/uv",
-            "/usr/local/bin/uv",
-            "\(NSHomeDirectory())/.local/bin/uv",
-            "\(NSHomeDirectory())/.cargo/bin/uv"
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    private func backupDatabaseIfPresent(invokeRoot: String, oldVersion: String) {
-        let fm = FileManager.default
-        let dbPath = "\(invokeRoot)/databases/invokeai.db"
-        guard fm.fileExists(atPath: dbPath) else { return }
-
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = formatter.string(from: Date())
-        let safeVer = oldVersion.replacingOccurrences(of: "/", with: "_")
-        let backupPath = "\(invokeRoot)/databases/invokeai.db.bak-\(safeVer)-\(stamp)"
-
-        do {
-            try fm.copyItem(atPath: dbPath, toPath: backupPath)
-            logBuffer.appendSystem("升级前已自动备份数据库：\(URL(fileURLWithPath: backupPath).lastPathComponent)")
-        } catch {
-            logBuffer.appendSystem("数据库备份跳过（\(error.localizedDescription)），继续执行升级…")
-        }
-    }
 }

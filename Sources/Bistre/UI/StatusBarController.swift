@@ -9,6 +9,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let lanURLMenuItem = NSMenuItem(title: "", action: #selector(handleCopyLAN), keyEquivalent: "")
     private let updateBannerMenuItem = NSMenuItem(title: "", action: #selector(handleOpenPendingUpdate), keyEquivalent: "")
     private let toggleMenuItem = NSMenuItem(title: "", action: #selector(handleToggle), keyEquivalent: "")
+    private weak var restartMenuItem: NSMenuItem?
     private weak var checkInvokeMenuItem: NSMenuItem?
     private weak var checkBistreMenuItem: NSMenuItem?
 
@@ -38,7 +39,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onRestartService: (() -> Void)?
     var onOpenRootDir: (() -> Void)?
     var onOpenOutputsDir: (() -> Void)?
-    var onCopyLatestOutput: (() -> Void)?
     var onCopyLANURL: (() -> Void)?
     var onOpenPreferences: (() -> Void)?
     var onCheckInvokeUpdates: (() -> Void)?
@@ -75,6 +75,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
 
         statusMenuItem.isEnabled = false
@@ -95,14 +96,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(makeItem(L10n.t("显示主窗口", "Show Main Window"), action: #selector(handleOpenMain), key: "1"))
-        menu.addItem(makeItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(handleOpenConsole), key: "l"))
-        menu.addItem(makeItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(handleOpenTerminal), key: "t"))
+        menu.addItem(makeItem(L10n.t("日志与控制台", "Logs & Console"), action: #selector(handleOpenConsole), key: "l"))
         menu.addItem(.separator())
 
-        menu.addItem(makeItem(L10n.t("复制最新出图", "Copy Latest Image"), action: #selector(handleCopyLatestOutput), key: ""))
         toggleMenuItem.target = self
         menu.addItem(toggleMenuItem)
-        menu.addItem(makeItem(L10n.t("重启 InvokeAI", "Restart InvokeAI"), action: #selector(handleRestart), key: ""))
+        let restart = makeItem(L10n.t("重启 InvokeAI", "Restart InvokeAI"), action: #selector(handleRestart), key: "")
+        menu.addItem(restart)
+        restartMenuItem = restart
         menu.addItem(.separator())
 
         // Collapsible submenu for lower-frequency utilities & update checks
@@ -111,6 +112,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         toolsMenu.addItem(makeItem(L10n.t("打开输出目录", "Open Outputs Folder"), action: #selector(handleOpenOutputs), key: ""))
         toolsMenu.addItem(makeItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(handleOpenRoot), key: ""))
         toolsMenu.addItem(makeItem(L10n.t("在默认浏览器中打开", "Open in Default Browser"), action: #selector(handleOpenBrowser), key: ""))
+        toolsMenu.addItem(makeItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(handleOpenTerminal), key: "t"))
         toolsMenu.addItem(.separator())
         let invokeUpdateItem = makeItem(L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…"), action: #selector(handleCheckInvokeUpdates), key: "")
         let bistreUpdateItem = makeItem(L10n.t("检查 Bistre 更新…", "Check Bistre Updates…"), action: #selector(handleCheckUpdates), key: "")
@@ -119,8 +121,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         toolsMenu.addItem(invokeUpdateItem)
         toolsMenu.addItem(bistreUpdateItem)
         toolsMenu.addItem(.separator())
-        let version = AboutWindowController.appVersionString
-        toolsMenu.addItem(makeItem(L10n.t("关于 Bistre (v\(version))…", "About Bistre (v\(version))…"), action: #selector(handleShowAbout), key: ""))
+        toolsMenu.addItem(makeItem(L10n.t("关于 Bistre…", "About Bistre…"), action: #selector(handleShowAbout), key: ""))
         toolsItem.submenu = toolsMenu
         menu.addItem(toolsItem)
 
@@ -133,8 +134,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         updatePendingUpdates(bistre: pendingBistreUpdate, invoke: pendingInvokeUpdate)
     }
 
+    private var showingMenu = false
+    private var renderedSignal: SignalStyle?
+
     func menuWillOpen(_ menu: NSMenu) {
+        showingMenu = true
+        updateState(service: serviceState, queue: queueState, stepProgress: lastStepProgress)
+        updateMetrics(snapshot: lastSnapshot, lanURL: lastLANURL, residentModels: lastResidentModels)
         onMenuWillOpen?()
+    }
+
+    func menuDidClose(_ menu: NSMenu) { showingMenu = false }
+
+    func updateStep(_ step: StepProgressSnapshot) {
+        guard step != lastStepProgress else { return }
+        lastStepProgress = step
+        if showingMenu { statusMenuItem.title = statusSummary(service: serviceState, queue: queueState, stepProgress: step) }
     }
 
     private func makeItem(_ title: String, action: Selector, key: String) -> NSMenuItem {
@@ -148,9 +163,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         self.queueState = queue
         self.lastStepProgress = stepProgress
 
-        let combinedSummary = statusSummary(service: service, queue: queue, stepProgress: stepProgress)
-        statusMenuItem.title = combinedSummary
+        let signal = currentSignalStyle()
+        if renderedSignal != signal {
+            renderedSignal = signal
+            updateBreathingTimer()
+            if pulseTimer != nil { renderCachedBreathingFrame() } else { renderIcon(dotAlpha: 1.0) }
+        }
+        let summary = statusSummary(service: service, queue: queue, stepProgress: nil)
+        statusItem.button?.setAccessibilityLabel("Bistre · " + summary)
+        statusItem.button?.toolTip = summary
+        guard showingMenu else { return }
+        statusMenuItem.title = statusSummary(service: service, queue: queue, stepProgress: stepProgress)
 
+        restartMenuItem?.isHidden = !service.isHealthy
         switch service {
         case .idle, .crashed, .portConflict:
             toggleMenuItem.title = L10n.t("启动 InvokeAI", "Start InvokeAI")
@@ -163,14 +188,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             toggleMenuItem.isEnabled = true
         }
 
-        updateBreathingTimer()
-        renderIcon(dotAlpha: 1.0)
     }
 
     func updateMetrics(snapshot: ResourceSnapshot?, lanURL: String?, residentModels: [ResidentModelInfo] = []) {
         self.lastSnapshot = snapshot
         self.lastLANURL = lanURL
         self.lastResidentModels = residentModels
+        guard showingMenu else { return }
 
         if let snap = snapshot, snap.totalPhysicalBytes > 0 {
             let isBusy: Bool
@@ -244,8 +268,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return service.statusDescription
     }
 
-    // MARK: - 6-State Signal Dot Spec
-    private struct SignalStyle {
+    // MARK: - Signal Dot Spec
+    private struct SignalStyle: Equatable {
         let dimmedFrame: Bool
         let dotColor: NSColor?
         let shouldBreathe: Bool
@@ -278,6 +302,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                     dotColor: NSColor(srgbRed: 0.78, green: 0.51, blue: 0.30, alpha: 1.0),
                     shouldBreathe: false
                 )
+            case .unknown:
+                return SignalStyle(dimmedFrame: false, dotColor: .systemOrange, shouldBreathe: false)
             case .idle:
                 // 3. Running idle: solid frame + Apple green dot (steady)
                 return SignalStyle(dimmedFrame: false, dotColor: NSColor.systemGreen, shouldBreathe: false)
@@ -286,7 +312,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func updateBreathingTimer() {
-        let needsBreath = currentSignalStyle().shouldBreathe
+        let needsBreath = currentSignalStyle().shouldBreathe && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if needsBreath && pulseTimer == nil {
             pulseFrameIndex = 0
             let timer = Timer.scheduledTimer(withTimeInterval: 0.13, repeats: true) { [weak self] _ in
@@ -306,7 +332,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func renderCachedBreathingFrame() {
         let isDark = statusItem.button?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let key = "\(serviceState)-\(queueState)-\(isDark)"
+        let key = "\(serviceState.isHealthy)-\(isDark)"
         if cachedBreathingKey != key || cachedBreathingFrames.count != Self.breathingFrameCount {
             cachedBreathingKey = key
             cachedBreathingFrames = (0..<Self.breathingFrameCount).map { idx in
@@ -386,7 +412,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleRestart() { onRestartService?() }
     @objc private func handleOpenRoot() { onOpenRootDir?() }
     @objc private func handleOpenOutputs() { onOpenOutputsDir?() }
-    @objc private func handleCopyLatestOutput() { onCopyLatestOutput?() }
     @objc private func handleCopyLAN() { onCopyLANURL?() }
     @objc private func handleOpenPrefs() { onOpenPreferences?() }
     @objc private func handleCheckInvokeUpdates() { onCheckInvokeUpdates?() }
@@ -580,7 +605,7 @@ private final class MemoryStatusMenuView: NSView {
 
         var detailParts: [String] = []
         if let peak = snapshot.peakBackendBytes, snapshot.backendBytes != nil {
-            detailParts.append(L10n.t("峰值 \(ResourceMetrics.formatBytes(peak))", "Peak \(ResourceMetrics.formatBytes(peak))"))
+            detailParts.append(L10n.t("采样峰值 \(ResourceMetrics.formatBytes(peak))", "Sampled peak \(ResourceMetrics.formatBytes(peak))"))
         }
         if snapshot.caffeinateActive {
             detailParts.append(L10n.t("防休眠", "Awake"))
@@ -598,7 +623,11 @@ private final class MemoryStatusMenuView: NSView {
             let summary = residentModels.prefix(2)
                 .map { "\($0.displayName) (\($0.formattedSize))" }
                 .joined(separator: " · ")
-            modelsLabel.stringValue = L10n.t("已载入：\(summary)", "Loaded: \(summary)")
+            modelsLabel.stringValue = L10n.t("最近加载：\(summary)", "Recent: \(summary)")
+            modelsLabel.toolTip = residentModels.prefix(2).map {
+                L10n.t("\($0.displayName) · 总大小 \($0.formattedSize) · 加载时设备占用 \($0.formattedDeviceSize)",
+                       "\($0.displayName) · Total \($0.formattedSize) · Device at load \($0.formattedDeviceSize)")
+            }.joined(separator: "\n")
             modelsLabel.isHidden = false
         } else {
             modelsLabel.isHidden = true
@@ -608,10 +637,10 @@ private final class MemoryStatusMenuView: NSView {
         if showSwap {
             let swapStr = ResourceMetrics.formatBytes(snapshot.swapUsedBytes)
             swapWarningLabel.stringValue = L10n.t(
-                "Swap 已用 \(swapStr) · 正在硬盘换页，出图会大幅变慢",
-                "Swap \(swapStr) · Heavy SSD paging slows generation"
+                "Swap 已用 \(swapStr) · \(snapshot.pressure.label)",
+                "Swap used \(swapStr) · \(snapshot.pressure.label)"
             )
-            swapWarningLabel.textColor = (snapshot.swapUsedBytes >= 10 * 1_073_741_824) ? .systemRed : .systemOrange
+            swapWarningLabel.textColor = snapshot.pressure == .normal ? .secondaryLabelColor : .systemOrange
             swapWarningDot.layer?.backgroundColor = swapWarningLabel.textColor?.cgColor
             swapWarningLabel.isHidden = false
             swapWarningDot.isHidden = false

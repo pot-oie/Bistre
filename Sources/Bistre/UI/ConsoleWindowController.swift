@@ -47,7 +47,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     private var lastState: ServiceState = .idle
     private var currentFilter: String = ""
     private var levelFilter: ConsoleLogLevelFilter = .all
-    private var isDirty: Bool = true
+    private var cursor: UInt64?
+    private var refreshInFlight = false
+    private var refreshPending = false
+    private var revision: UInt64 = 0
+    private let refreshSignal = DispatchSource.makeUserDataAddSource(queue: .main)
     private var filterDebounceWorkItem: DispatchWorkItem?
     private var keyMonitor: Any?
 
@@ -61,9 +65,10 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }()
 
     var isPanelVisible: Bool {
-        window?.isVisible == true
+        window?.isVisible == true && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
     }
 
+    var onBecameVisible: (() -> Void)?
     var onOpenMainWindow: (() -> Void)?
     var onOpenTerminal: (() -> Void)?
     var onToggleService: (() -> Void)?
@@ -79,7 +84,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
             backing: .buffered,
             defer: false
         )
-        panel.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
+        panel.title = L10n.t("Bistre 日志与控制台", "Bistre Logs & Console")
         panel.titleVisibility = .hidden
         panel.minSize = NSSize(width: 680, height: 380)
         panel.appearance = NSAppearance(named: .darkAqua)
@@ -102,7 +107,8 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         panel.delegate = self
         setupUI()
         installShortcuts()
-        bindLogBuffer()
+        refreshSignal.setEventHandler { [weak self] in self?.renderChanges() }
+        refreshSignal.resume()
     }
 
     required init?(coder: NSCoder) {
@@ -110,6 +116,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     deinit {
+        refreshSignal.cancel()
         if let id = subscriptionId {
             logBuffer.unsubscribe(id)
         }
@@ -317,7 +324,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     func refreshLocalization() {
-        window?.title = L10n.t("Bistre 实时日志与控制台", "Bistre Logs & Console")
+        window?.title = L10n.t("Bistre 日志与控制台", "Bistre Logs & Console")
         levelControl.setLabel(L10n.t("全部", "All"), forSegment: 0)
         levelControl.setLabel(L10n.t("警告+", "Warn+"), forSegment: 1)
         levelControl.setLabel(L10n.t("错误", "Error"), forSegment: 2)
@@ -339,22 +346,24 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         return base.withSymbolConfiguration(config)
     }
 
-    private func bindLogBuffer() {
-        subscriptionId = logBuffer.subscribe { [weak self] chunk in
-            guard let self = self else { return }
-            // Zero idle waste: skip text layout while the console panel is hidden
-            guard self.isPanelVisible else {
-                self.isDirty = true
-                return
-            }
-            let filtered = self.filterText(chunk)
-            if !filtered.isEmpty {
-                self.appendHighlighted(filtered)
-            }
-        }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if isPanelVisible { beginUpdates() } else { endUpdates() }
     }
 
-    private func filterText(_ text: String) -> String {
+    private func beginUpdates() {
+        guard subscriptionId == nil else { return }
+        onBecameVisible?()
+        subscriptionId = logBuffer.subscribe { [refreshSignal] _ in refreshSignal.add(data: 1) }
+        renderChanges()
+    }
+
+    private func endUpdates() {
+        if let id = subscriptionId { logBuffer.unsubscribe(id) }
+        subscriptionId = nil
+        revision &+= 1
+    }
+
+    private static func filterText(_ text: String, currentFilter: String, levelFilter: ConsoleLogLevelFilter) -> String {
         if currentFilter.isEmpty && levelFilter == .all {
             return text
         }
@@ -412,15 +421,13 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     func showAndFocus() {
-        if isDirty {
-            isDirty = false
-            renderFullSnapshot()
-        }
         window?.orderFrontRegardless()
+        if isPanelVisible { beginUpdates() }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         persistWindowState()
+        endUpdates()
         sender.orderOut(nil)
         return false
     }
@@ -449,11 +456,35 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     private func renderFullSnapshot() {
-        let content = filterText(logBuffer.snapshot())
-        textView.string = ""
-        appendHighlighted(content)
-        textView.scrollToEndOfDocument(nil)
-        updateJumpButtonVisibility()
+        revision &+= 1
+        cursor = nil
+        renderChanges()
+    }
+
+    private func renderChanges() {
+        guard isPanelVisible else { return }
+        guard !refreshInFlight else { refreshPending = true; return }
+        refreshInFlight = true
+        let ticket = revision
+        DispatchQueue.global(qos: .utility).async { [weak self, logBuffer, cursor, currentFilter, levelFilter] in
+            let batch = logBuffer.read(after: cursor)
+            let text = Self.filterText(batch.text, currentFilter: currentFilter, levelFilter: levelFilter)
+            let visible = String(text.suffix(Self.maxDisplayedCharacters))
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshInFlight = false
+                if self.isPanelVisible, self.revision == ticket {
+                    if batch.reset { self.textView.string = "" }
+                    self.cursor = batch.cursor
+                    self.appendHighlighted(visible)
+                    if batch.reset { self.textView.scrollToEndOfDocument(nil) }
+                }
+                if self.refreshPending {
+                    self.refreshPending = false
+                    self.renderChanges()
+                }
+            }
+        }
     }
 
     private func appendHighlighted(_ text: String) {
@@ -474,8 +505,10 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         }
 
         if let storage = textView.textStorage {
+            storage.beginEditing()
             storage.append(attributed)
             trimTextStorageIfNeeded(storage)
+            storage.endEditing()
         }
         if shouldAutoScroll {
             textView.scrollToEndOfDocument(nil)
@@ -489,7 +522,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         let excess = storage.length - Self.trimTargetCharacters
         let raw = storage.string as NSString
         let newlineRange = raw.range(of: "\n", options: [], range: NSRange(location: excess, length: min(4096, raw.length - excess)))
-        let cutLength = (newlineRange.location != NSNotFound) ? (newlineRange.location + 1) : excess
+        let cutLength = newlineRange.location != NSNotFound ? newlineRange.location + 1 : raw.rangeOfComposedCharacterSequence(at: excess).location
         storage.deleteCharacters(in: NSRange(location: 0, length: min(cutLength, storage.length)))
     }
 
@@ -531,7 +564,6 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
 
     @objc private func handleLevelFilterChanged() {
         levelFilter = ConsoleLogLevelFilter(rawValue: levelControl.selectedSegment) ?? .all
-        isDirty = false
         renderFullSnapshot()
     }
 
@@ -541,7 +573,6 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
         let workItem = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.currentFilter = nextFilter
-            self.isDirty = false
             self.renderFullSnapshot()
         }
         filterDebounceWorkItem = workItem
@@ -567,6 +598,8 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSSea
     }
 
     @objc private func handleClear() {
+        revision &+= 1
+        cursor = nil
         logBuffer.clear()
         textView.string = ""
         jumpToBottomBtn.isHidden = true

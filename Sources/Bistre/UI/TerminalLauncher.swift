@@ -2,18 +2,28 @@ import BistreCore
 import Cocoa
 
 enum TerminalLauncher {
-    static func openInteractiveTerminal() {
+    static func openInteractiveTerminal(session: RuntimeSession) {
+        DispatchQueue.global(qos: .userInitiated).async { launch(session) }
+    }
+
+    private static func quote(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func launch(_ session: RuntimeSession) {
         let config = ConfigStore.shared
-        let exportPrefix = mirrorExportPrefix(config.mirrorEnvironmentVariables())
-        let shellCmd = "cd '\(config.invokeRoot)' && source '\(config.venvPath)/bin/activate'\(exportPrefix) && clear && echo 'InvokeAI 终端已就绪 (.venv 已激活) · 根目录: \(config.invokeRoot)'"
+        let exportPrefix = mirrorExportPrefix(session.environment)
+        let root = quote(session.root)
+        let activate = quote(session.root + "/.venv/bin/activate")
+        let shellCmd = "cd \(root) && source \(activate)\(exportPrefix) && clear && echo 'InvokeAI · .venv' \(root)"
 
         switch config.preferredTerminal {
         case .ghostty where isAppInstalled("Ghostty"):
-            launchInGhostty(root: config.invokeRoot, venvPath: config.venvPath, exportPrefix: exportPrefix)
+            launchInGhostty(root: session.root, venvPath: session.root + "/.venv", exportPrefix: exportPrefix)
         case .iterm where isAppInstalled("iTerm"):
             launchInITerm(shellCmd)
         case .warp where isAppInstalled("Warp"):
-            launchInWarp(config.invokeRoot)
+            launchInWarp(session.root)
         default:
             launchInSystemTerminal(shellCmd)
         }
@@ -35,7 +45,8 @@ enum TerminalLauncher {
 
     private static func launchInGhostty(root: String, venvPath: String, exportPrefix: String) {
         let userShell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let bootstrap = "source '\(venvPath)/bin/activate'\(exportPrefix) && clear && echo 'InvokeAI 终端已就绪 (.venv 已激活) · 根目录: \(root)' && exec '\(userShell)' -i"
+        let activate = quote(venvPath + "/bin/activate")
+        let bootstrap = "source \(activate)\(exportPrefix) && clear && echo 'InvokeAI · .venv' \(quote(root)) && exec \(quote(userShell)) -i"
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         task.arguments = [
@@ -48,7 +59,7 @@ enum TerminalLauncher {
     }
 
     private static func launchInSystemTerminal(_ command: String) {
-        let escaped = command.replacingOccurrences(of: "\"", with: "\\\"")
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = """
         tell application "Terminal"
             activate
@@ -59,7 +70,7 @@ enum TerminalLauncher {
     }
 
     private static func launchInITerm(_ command: String) {
-        let escaped = command.replacingOccurrences(of: "\"", with: "\\\"")
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = """
         tell application "iTerm"
             activate

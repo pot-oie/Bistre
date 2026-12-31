@@ -34,6 +34,14 @@ final class WebUILocalePatcherTests: XCTestCase {
         }
     }
 
+    func testBackupPathAllowlist() {
+        for (path, allowed) in [("locales/zh.json",true), ("locales/zh-CN.metadata.json",true),
+                                ("assets/shell-shared-42.js",true), ("assets/shell-shared-a/../b.js",false),
+                                ("assets/other.js",false), ("../index.html",false), ("locales/en.json",false)] {
+            XCTAssertEqual(WebUILocalePatcher.isManagedPath(path), allowed)
+        }
+    }
+
     func testApplyAndRestoreRoundTripInTempDir() throws {
         let fm = FileManager.default
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("bistre-locale-test-\(UUID().uuidString)", isDirectory: true)
@@ -71,5 +79,15 @@ final class WebUILocalePatcherTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: localesDir.appendingPathComponent("zh.json").path))
         XCTAssertEqual(try String(contentsOf: distDir.appendingPathComponent("index.html"), encoding: .utf8), origIndex)
         XCTAssertEqual(try String(contentsOf: assetsDir.appendingPathComponent("shell-shared-abc123.js"), encoding: .utf8), origBundle)
+    }
+
+    func testLegacyGateReversal() {
+        for (value, expected) in [(1125, true), (6469, true), (8000, false)] {
+            let line = #""zh-CN":{"translated":\#(value),"ready":true}"#
+            let result = WebUILocalePatcher.revertLegacyGate(line, index: false)
+            XCTAssertEqual(result, expected ? #""zh-CN":{"translated":1125}"# : line)
+        }
+        XCTAssertEqual(WebUILocalePatcher.revertLegacyGate(#"var ready = ["en","zh-CN","zh"];"#, index: true),
+                       #"var ready = ["en"];"#)
     }
 }

@@ -40,7 +40,7 @@ enum LoadingPageHTML {
     private static func randomTip() -> String {
         let tips: [(String, String)] = [
             ("按 ⌃⌥I 可在任意应用下快速呼出或隐藏 Bistre", "Press ⌃⌥I anytime to toggle Bistre from any app"),
-            ("按 ⌘W 隐藏窗口后画布与后端保持常驻，点程序坞图标 0 延迟恢复", "Closing with ⌘W hides the window while keeping your canvas alive"),
+            ("按 ⌘W 隐藏窗口并保留画布，点程序坞图标即可返回", "Closing with ⌘W hides the window while keeping your canvas alive"),
             ("按 ⌘T 一键在终端中打开已激活 .venv 的 InvokeAI 环境", "Press ⌘T to open an interactive terminal with .venv activated"),
             ("按 ⌘+ / ⌘- 调整界面缩放，Bistre 会自动记住你的偏好", "Zoom with ⌘+ / ⌘- — Bistre remembers your zoom level"),
             ("后台生图完成时，程序坞角标与菜单栏焦糖信号点会静默提醒", "Background renders notify silently via the Dock badge & caramel menu dot"),
@@ -56,9 +56,9 @@ enum LoadingPageHTML {
         let isDark = ConfigStore.shared.savedThemeIsDark
         let fg = isDark ? "#eceef5" : "#1c1e26"
         let subFg = isDark ? "#9aa0b2" : "#5a6070"
-        let logFg = isDark ? "rgba(180, 186, 204, 0.48)" : "rgba(60, 66, 82, 0.52)"
+        let logFg = subFg
         let trackBg = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.08)"
-        let tipFg = isDark ? "rgba(165, 172, 192, 0.58)" : "rgba(80, 86, 102, 0.65)"
+        let tipFg = subFg
         let tipText = escapeHTML(randomTip())
         let langAttr = L10n.isChinese ? "zh-CN" : "en"
 
@@ -77,8 +77,8 @@ enum LoadingPageHTML {
                 background: \(bg);
                 color: \(fg);
                 font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-                height: 100vh;
-                overflow: hidden;
+                min-height: 100vh;
+                overflow-y: auto;
                 display: flex;
                 align-items: center;
                 justify-content: center;
@@ -185,6 +185,11 @@ enum LoadingPageHTML {
                 0%, 100% { opacity: 0.55; transform: scale(0.96); }
                 50% { opacity: 1.0; transform: scale(1.06); }
             }
+            :focus-visible { outline: 2px solid #b56d3d; outline-offset: 3px; }
+            @media (max-height: 430px) { .tip { display: none; } }
+            @media (prefers-reduced-motion: reduce) {
+                * { transition: none !important; animation: none !important; }
+            }
         </style>
         </head>
         <body>
@@ -224,87 +229,6 @@ enum LoadingPageHTML {
         """
     }
 
-    static func errorHTML(
-        title: String,
-        detail: String,
-        showPreferencesButton: Bool = false,
-        showResumeInstallButton: Bool = false
-    ) -> String {
-        let escapedTitle = escapeHTML(title)
-        let escapedDetail = escapeHTML(detail)
-        let bg = ConfigStore.shared.savedThemeHex
-        let restartLabel = L10n.t("重启 InvokeAI", "Restart InvokeAI")
-        let resumeLabel = L10n.t("继续安装", "Resume Install")
-        let consoleLabel = L10n.t("查看日志", "View Logs")
-        let prefsLabel = L10n.t("偏好设置", "Settings")
-        let primaryBtn = showResumeInstallButton
-            ? "<button class=\"primary\" onclick=\"window.webkit.messageHandlers.invokeNative.postMessage({action:'resumeInstall'})\">\(resumeLabel)</button>"
-            : "<button class=\"primary\" onclick=\"window.webkit.messageHandlers.invokeNative.postMessage({action:'restart'})\">\(restartLabel)</button>"
-        let prefsBtn = showPreferencesButton
-            ? "<button onclick=\"window.webkit.messageHandlers.invokeNative.postMessage({action:'openPrefs'})\">\(prefsLabel)</button>"
-            : ""
-        let langAttr = L10n.isChinese ? "zh-CN" : "en"
-        return """
-        <!DOCTYPE html>
-        <html lang="\(langAttr)">
-        <head>
-        <meta charset="utf-8">
-        <style>
-            :root { color-scheme: dark; }
-            * { box-sizing: border-box; margin: 0; padding: 0; }
-            body {
-                background: \(bg);
-                color: #e6e8ef;
-                font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-                height: 100vh;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-            }
-            .card {
-                max-width: 560px;
-                padding: 32px 36px;
-                background: rgba(28, 30, 36, 0.92);
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 14px;
-            }
-            h1 { font-size: 18px; color: #ff6b6b; margin-bottom: 12px; }
-            p { font-size: 13px; color: #b5bac9; line-height: 1.6; white-space: pre-wrap; margin-bottom: 20px; }
-            .actions { display: flex; gap: 10px; flex-wrap: wrap; }
-            button {
-                appearance: none;
-                border: 1px solid #353947;
-                background: #262934;
-                color: #f0f2f7;
-                padding: 8px 14px;
-                border-radius: 8px;
-                font-size: 13px;
-                cursor: pointer;
-            }
-            button.primary {
-                background: #b97147;
-                color: #faf8f4;
-                border-color: #b97147;
-                font-weight: 600;
-            }
-            button:hover { opacity: 0.9; }
-        </style>
-        </head>
-        <body>
-            <div class="card">
-                <h1>\(escapedTitle)</h1>
-                <p>\(escapedDetail)</p>
-                <div class="actions">
-                    \(primaryBtn)
-                    \(prefsBtn)
-                    <button onclick="window.webkit.messageHandlers.invokeNative.postMessage({action:'openConsole'})">\(consoleLabel)</button>
-                </div>
-            </div>
-        </body>
-        </html>
-        """
-    }
-
     /// Unified borderless macOS-native install / upgrade progress screen (Sparkle-inspired).
     static func installProgressHTML(
         title: String,
@@ -317,7 +241,7 @@ enum LoadingPageHTML {
         let isDark = cfg.savedThemeIsDark
         let fg = isDark ? "#eceef5" : "#1c1e26"
         let subFg = isDark ? "#9aa0b2" : "#5a6070"
-        let mutedFg = isDark ? "rgba(176, 182, 200, 0.52)" : "rgba(70, 76, 92, 0.55)"
+        let mutedFg = subFg
         let btnBg = isDark ? "rgba(255, 255, 255, 0.07)" : "rgba(0, 0, 0, 0.055)"
         let btnHoverBg = isDark ? "rgba(255, 255, 255, 0.11)" : "rgba(0, 0, 0, 0.09)"
         let trackBg = isDark ? "rgba(255, 255, 255, 0.09)" : "rgba(0, 0, 0, 0.09)"
@@ -348,13 +272,13 @@ enum LoadingPageHTML {
                 background: \(bg);
                 color: \(fg);
                 font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-                height: 100vh;
+                min-height: 100vh;
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 user-select: none;
                 position: relative;
-                overflow: hidden;
+                overflow-y: auto;
             }
             .paper-grain {
                 position: fixed;
@@ -394,6 +318,7 @@ enum LoadingPageHTML {
                 margin-bottom: 6px;
             }
             .meta {
+                overflow-wrap: anywhere;
                 font-size: 12.5px;
                 color: \(subFg);
                 margin-bottom: 28px;
@@ -412,10 +337,14 @@ enum LoadingPageHTML {
             }
             .bar-fill {
                 height: 100%;
-                width: \(isResumingVenv ? "26" : "12")%;
-                background: #be7845;
+                width: 100%;
+                background: #b56d3d;
                 border-radius: 999px;
                 transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+            }
+            @keyframes travel { from { transform: translateX(-105%); } to { transform: translateX(300%); } }
+            @media (prefers-reduced-motion: no-preference) {
+                .bar-fill { width: 34%; animation: travel 2.4s ease-in-out infinite; }
             }
             .progress-row {
                 display: flex;
@@ -428,9 +357,7 @@ enum LoadingPageHTML {
                 font-size: 12.5px;
                 color: \(fg);
                 text-align: left;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
+                overflow-wrap: anywhere;
             }
             .stats {
                 font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -478,6 +405,11 @@ enum LoadingPageHTML {
                 color: \(fg);
                 background: \(btnBg);
             }
+            :focus-visible { outline: 2px solid #b56d3d; outline-offset: 3px; }
+            @media (max-height: 430px) { .tip { display: none; } }
+            @media (prefers-reduced-motion: reduce) {
+                * { transition: none !important; animation: none !important; }
+            }
         </style>
         </head>
         <body>
@@ -490,7 +422,7 @@ enum LoadingPageHTML {
                 <div class="bar-track"><div class="bar-fill" id="ink-fill"></div></div>
                 <div class="progress-row">
                     <div class="stage-text" id="stage">\(escapeHTML(initialStage))</div>
-                    <div class="stats"><span id="pct">\(isResumingVenv ? "26%" : "12%")</span> · <span id="elapsed">00:00</span></div>
+                    <div class="stats"><span id="elapsed">00:00</span></div>
                 </div>
                 <div class="log-line" id="log-line"></div>
 
@@ -506,17 +438,21 @@ enum LoadingPageHTML {
                     var s = String(sec % 60).padStart(2, '0');
                     return m + ':' + s;
                 }
-                setInterval(function() {
-                    var el = document.getElementById('elapsed');
-                    if (el) el.textContent = fmtElapsed(Math.floor((Date.now() - startedAt) / 1000));
-                }, 1000);
-
+                let ticker;
+                function updateElapsed() {
+                    document.getElementById('elapsed').textContent = fmtElapsed(Math.floor((Date.now() - startedAt) / 1000));
+                }
+                function syncTimer() {
+                    clearInterval(ticker);
+                    document.getElementById("ink-fill").style.animationPlayState = document.hidden ? "paused" : "running";
+                    if (!document.hidden) {
+                        updateElapsed();
+                        ticker = setInterval(updateElapsed, 1000);
+                    }
+                }
+                document.addEventListener('visibilitychange', syncTimer);
+                syncTimer();
                 window.__bistreSetProgress = function(percent, stageText, rawLog) {
-                    var clamped = Math.max(8, Math.min(100, percent || 12));
-                    var fill = document.getElementById('ink-fill');
-                    if (fill) fill.style.width = clamped + '%';
-                    var pctEl = document.getElementById('pct');
-                    if (pctEl) pctEl.textContent = Math.round(clamped) + '%';
                     var st = document.getElementById('stage');
                     if (st && stageText) st.textContent = stageText;
                     var lg = document.getElementById('log-line');

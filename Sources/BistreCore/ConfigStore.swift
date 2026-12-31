@@ -108,7 +108,7 @@ public final class ConfigStore {
         static let lastUploadDirectory = "invoke.lastUploadDirectory"
         static let lastExportDirectory = "invoke.lastExportDirectory"
         static let didDismissMultiuserPrompt = "invoke.didDismissMultiuserPrompt"
-        static let didApplyZhCNLocalePatch = "invoke.didApplyZhCNLocalePatch"
+        static let localePatchRoot = "invoke.localePatchRoot"
         static let zhCNLocalePatchVersion = "invoke.zhCNLocalePatchVersion"
     }
 
@@ -125,7 +125,7 @@ public final class ConfigStore {
     public var port: Int {
         get {
             let stored = defaults.integer(forKey: Keys.port)
-            return stored > 0 ? stored : 9090
+            return (1...65535).contains(stored) ? stored : 9090
         }
         set { defaults.set(newValue, forKey: Keys.port) }
     }
@@ -135,12 +135,13 @@ public final class ConfigStore {
         set { defaults.set(newValue, forKey: Keys.extraLaunchArgs) }
     }
 
+    public var storedTerminal: PreferredTerminal? {
+        defaults.string(forKey: Keys.preferredTerminal).flatMap(PreferredTerminal.init(rawValue:))
+    }
+
     public var preferredTerminal: PreferredTerminal {
         get {
-            if let raw = defaults.string(forKey: Keys.preferredTerminal),
-               let val = PreferredTerminal(rawValue: raw) {
-                return val
-            }
+            if let storedTerminal { return storedTerminal }
             if FileManager.default.fileExists(atPath: "/Applications/Ghostty.app") {
                 return .ghostty
             }
@@ -218,7 +219,7 @@ public final class ConfigStore {
     }
 
     public var savedThemeHex: String {
-        get { defaults.string(forKey: Keys.themeHex) ?? "#1e1e2e" }
+        get { defaults.string(forKey: Keys.themeHex).flatMap { WebPageRole.validTheme($0) ? $0 : nil } ?? "#1e1e2e" }
         set { defaults.set(newValue, forKey: Keys.themeHex) }
     }
 
@@ -371,9 +372,9 @@ public final class ConfigStore {
         set { defaults.set(newValue, forKey: Keys.didDismissMultiuserPrompt) }
     }
 
-    public var didApplyZhCNLocalePatch: Bool {
-        get { defaults.bool(forKey: Keys.didApplyZhCNLocalePatch) }
-        set { defaults.set(newValue, forKey: Keys.didApplyZhCNLocalePatch) }
+    public var localePatchRoot: String? {
+        get { defaults.string(forKey: Keys.localePatchRoot) }
+        set { defaults.set(newValue, forKey: Keys.localePatchRoot) }
     }
 
     public var zhCNLocalePatchVersion: String? {
@@ -413,18 +414,14 @@ public final class ConfigStore {
         return env
     }
 
-    public var launchAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
-        set {
-            do {
-                if newValue {
-                    try SMAppService.mainApp.register()
-                } else {
-                    try SMAppService.mainApp.unregister()
-                }
-            } catch {
-                // Ignore registration errors in ad-hoc builds
-            }
+    public var launchAtLogin: Bool { SMAppService.mainApp.status == .enabled }
+
+    public func setLaunchAtLogin(_ enabled: Bool) throws {
+        guard enabled != launchAtLogin else { return }
+        if enabled { try SMAppService.mainApp.register() }
+        else { try SMAppService.mainApp.unregister() }
+        guard enabled == launchAtLogin else {
+            throw SettingsFailure(L10n.t("请检查系统设置中的登录项。", "Check Login Items in System Settings."))
         }
     }
 

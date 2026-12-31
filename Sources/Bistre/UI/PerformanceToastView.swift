@@ -133,7 +133,7 @@ final class PerformanceToastView: NSView {
     func configure(warning: PerformanceWarning) {
         titleLabel.stringValue = warning.title
         subtitleLabel.stringValue = warning.subtitle
-        configButton.title = L10n.t("引擎配置…", "Engine Config…")
+        configButton.title = L10n.t("生成与内存…", "Generation…")
         logsButton.title = L10n.t("查看日志", "Live Logs")
 
         switch warning {

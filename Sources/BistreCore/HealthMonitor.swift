@@ -66,6 +66,7 @@ public struct HealthProbeResult {
 
 public enum QueueActivityState: Equatable {
     case idle
+    case unknown(QueueIssue)
     case busy(inProgress: Int, pending: Int)
     case completedUnread(count: Int)
 
@@ -73,6 +74,7 @@ public enum QueueActivityState: Equatable {
         switch self {
         case .idle:
             return nil
+        case .unknown(let issue): return issue.label
         case .busy(let inProgress, let pending):
             if pending > 0 {
                 return L10n.t("生图进行中 · \(inProgress) 运行 / \(pending) 排队", "Generating · \(inProgress) active / \(pending) queued")
@@ -97,97 +99,147 @@ public struct QueueBusyStatus: Equatable {
     }
 }
 
+public enum QueueIssue: Equatable {
+    case unauthorized, unavailable, invalid
+    public var label: String {
+        switch self {
+        case .unauthorized: return L10n.t("队列未知 · 需要登录或刷新", "Queue unknown · Sign in or refresh")
+        case .unavailable: return L10n.t("队列未知 · 暂时无法连接", "Queue unknown · Unreachable")
+        case .invalid: return L10n.t("队列未知 · 响应格式异常", "Queue unknown · Invalid response")
+        }
+    }
+}
+
+public enum QueueReading: Equatable {
+    case known(QueueBusyStatus)
+    case unknown(QueueIssue)
+
+    public var safeToStop: Bool {
+        if case .known(let status) = self { return !status.isBusy }
+        return false
+    }
+
+    public static func completionDelta(from baseline: Int?, to completed: Int) -> Int {
+        guard let baseline, baseline >= 0, completed > baseline else { return 0 }
+        return completed - baseline
+    }
+}
+
+private final class LocalRequests: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// Main-run-loop scheduling. Network work is asynchronous and stopped cycles cannot publish results.
 public final class HealthMonitor {
     private var timer: Timer?
-    private var currentInterval: TimeInterval = 0
+    private var cycle: Task<Void, Never>?
+    private var endpoint: RuntimeSession?
     private let session: URLSession
+    private var needsVerification = true
+    private var retryQueueAfter: Date = .distantPast
     public var onProbeResult: ((HealthProbeResult) -> Void)?
-    public var onQueueStatus: ((QueueBusyStatus) -> Void)?
+    public var onQueueStatus: ((QueueReading) -> Void)?
 
     public init() {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 1.2
         cfg.timeoutIntervalForResource = 1.5
-        self.session = URLSession(configuration: cfg)
+        cfg.urlCache = nil
+        cfg.connectionProxyDictionary = [:]
+        self.session = URLSession(configuration: cfg, delegate: LocalRequests(), delegateQueue: nil)
     }
 
-    public func start(interval: TimeInterval = 1.8) {
-        if timer != nil, abs(currentInterval - interval) < 0.05 {
-            return
-        }
+    public func start(_ endpoint: RuntimeSession, interval: TimeInterval, verified: Bool = false) {
         stop()
-        currentInterval = interval
-        let newTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            self?.probeOnce { result in
-                DispatchQueue.main.async {
-                    self?.onProbeResult?(result)
-                }
-                if result.isHealthy {
-                    self?.probeQueueAsync { status in
-                        guard let status = status else { return }
-                        DispatchQueue.main.async {
-                            self?.onQueueStatus?(status)
-                        }
-                    }
-                }
-            }
-        }
-        // Allow macOS timer coalescing to save CPU wakeups and power
-        newTimer.tolerance = min(1.0, interval * 0.25)
-        timer = newTimer
+        self.endpoint = endpoint
+        needsVerification = !verified
+        setInterval(interval)
     }
 
-    /// Dynamically updates the polling cadence (e.g. fast during startup/busy, relaxed when idle).
     public func setInterval(_ interval: TimeInterval) {
-        guard timer != nil else { return }
-        start(interval: interval)
+        guard endpoint != nil, timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let next = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.poll() }
+        next.tolerance = min(1, interval * 0.25)
+        timer = next
+    }
+
+    public func poll() {
+        guard let endpoint, cycle == nil else { return }
+        cycle = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.cycle = nil } }
+            let result = await self.probe(endpoint, verify: self.needsVerification)
+            guard !Task.isCancelled else { return }
+            self.needsVerification = !result.isHealthy
+            self.onProbeResult?(result)
+            guard result.isHealthy, !Task.isCancelled else { return }
+            let queue: QueueReading
+            if Date() < self.retryQueueAfter {
+                queue = .unknown(.unauthorized)
+            } else {
+                queue = await self.readQueue(endpoint)
+                guard !Task.isCancelled else { return }
+                if queue == .unknown(.unauthorized) { self.retryQueueAfter = Date().addingTimeInterval(60) }
+            }
+            self.onQueueStatus?(queue)
+        }
     }
 
     public func stop() {
         timer?.invalidate()
         timer = nil
-        currentInterval = 0
+        cycle?.cancel()
+        cycle = nil
+        endpoint = nil
+        retryQueueAfter = .distantPast
     }
 
-    /// Two-tier health check: tries /api/v1/app/version first; if 404 (future API path change),
-    /// gracefully falls back to probing the root endpoint `/`.
-    public func probeOnce(completion: @escaping (HealthProbeResult) -> Void) {
-        let versionURL = ConfigStore.shared.healthURL
-        var request = URLRequest(url: versionURL)
-        request.httpMethod = "GET"
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-
-        session.dataTask(with: request) { [weak self] data, response, error in
-            if let http = response as? HTTPURLResponse, error == nil {
-                if (200..<300).contains(http.statusCode) {
-                    let version = data.flatMap(Self.parseAppVersion(from:))
-                    completion(HealthProbeResult(isHealthy: true, version: version))
-                    return
-                }
-                if http.statusCode == 404 {
-                    self?.probeRootFallback(completion: completion)
-                    return
-                }
+    private func get(_ url: URL) async -> (Int, Data)? {
+        do {
+            let (bytes, response) = try await session.bytes(from: url)
+            let limit = 128 * 1024
+            guard let http = response as? HTTPURLResponse, http.url == url,
+                  response.expectedContentLength <= limit else { bytes.task.cancel(); return nil }
+            guard http.statusCode == 200 else { bytes.task.cancel(); return (http.statusCode, Data()) }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { bytes.task.cancel(); return nil }
+                data.append(byte)
             }
-            completion(HealthProbeResult(isHealthy: false, version: nil))
-        }.resume()
+            return (http.statusCode, data)
+        } catch { return nil }
     }
 
-    private func probeRootFallback(completion: @escaping (HealthProbeResult) -> Void) {
-        var req = URLRequest(url: ConfigStore.shared.baseURL)
-        req.httpMethod = "HEAD"
-        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        session.dataTask(with: req) { _, response, error in
-            if error == nil, let http = response as? HTTPURLResponse, http.statusCode < 500 {
-                completion(HealthProbeResult(isHealthy: true, version: nil))
-            } else {
-                completion(HealthProbeResult(isHealthy: false, version: nil))
+    public func probe(_ endpoint: RuntimeSession, verify: Bool) async -> HealthProbeResult {
+        let failed = HealthProbeResult(isHealthy: false, version: nil)
+        guard case let (200, data)? = await get(endpoint.baseURL.appendingPathComponent("api/v1/app/version")),
+              let version = Self.parseAppVersion(from: data) else { return failed }
+        if verify {
+            // A generic HTTP server, SPA fallback or version string alone isn't sufficient.
+            if case let (200, auth)? = await get(endpoint.baseURL.appendingPathComponent("api/v1/auth/status")),
+               Self.isSetupStatus(auth) {
+                return HealthProbeResult(isHealthy: true, version: version)
             }
-        }.resume()
+            guard case .known = await readQueue(endpoint) else { return failed }
+        }
+        return HealthProbeResult(isHealthy: true, version: version)
+    }
+
+    public func readQueue(_ endpoint: RuntimeSession) async -> QueueReading {
+        guard let (code, data) = await get(endpoint.baseURL.appendingPathComponent("api/v1/queue/default/status")) else {
+            return .unknown(.unavailable)
+        }
+        if code == 401 || code == 403 { return .unknown(.unauthorized) }
+        guard code == 200, let status = Self.parseQueueStatus(from: data) else { return .unknown(.invalid) }
+        return .known(status)
     }
 
     /// Lightweight synchronous TCP connect check to detect whether a port is already bound.
-    public func isPortListening(host: String, port: Int) -> Bool {
+    public static func isPortListening(host: String, port: Int) -> Bool {
         let sock = socket(AF_INET, SOCK_STREAM, 0)
         guard sock >= 0 else { return false }
         defer { close(sock) }
@@ -211,54 +263,26 @@ public final class HealthMonitor {
         return result == 0
     }
 
-    public func probeQueueAsync(completion: @escaping (QueueBusyStatus?) -> Void) {
-        var req = URLRequest(url: ConfigStore.shared.queueStatusURL)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 1.0
-        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-
-        session.dataTask(with: req) { data, response, error in
-            guard error == nil,
-                  let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  let data = data else {
-                completion(nil)
-                return
-            }
-            completion(Self.parseQueueStatus(from: data))
-        }.resume()
-    }
-
-    /// Queries InvokeAI queue status synchronously (bounded to 1s) to protect active generation jobs on quit.
-    /// Gracefully returns nil if endpoint is unavailable or changed in a future InvokeAI release.
-    public func fetchQueueBusyStatusSync(timeout: TimeInterval = 1.0) -> QueueBusyStatus? {
-        let semaphore = DispatchSemaphore(value: 0)
-        var status: QueueBusyStatus?
-        probeQueueAsync { result in
-            status = result
-            semaphore.signal()
-        }
-        _ = semaphore.wait(timeout: .now() + timeout)
-        return status
-    }
-
     public static func parseAppVersion(from data: Data) -> String? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let v = json["version"] as? String,
-              !v.isEmpty else {
-            return nil
-        }
+        struct Version: Decodable { let version: String }
+        guard let v = try? JSONDecoder().decode(Version.self, from: data).version,
+              v.utf8.count <= 64, v.range(of: #"^[0-9]+\.[0-9]+(?:\.[0-9]+)?[a-zA-Z0-9.+_-]*$"#,
+                                          options: .regularExpression) != nil else { return nil }
         return v
     }
 
+    static func isSetupStatus(_ data: Data) -> Bool {
+        struct Setup: Decodable { let setup_required: Bool; let multiuser_enabled: Bool }
+        return (try? JSONDecoder().decode(Setup.self, from: data)) != nil
+    }
+
     public static func parseQueueStatus(from data: Data) -> QueueBusyStatus? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let queue = json["queue"] as? [String: Any] else {
-            return nil
+        struct Payload: Decodable {
+            struct Counts: Decodable { let in_progress: Int; let pending: Int; let completed: Int }
+            let queue: Counts
         }
-        let inProgress = queue["in_progress"] as? Int ?? 0
-        let pending = queue["pending"] as? Int ?? 0
-        let completed = queue["completed"] as? Int ?? 0
-        return QueueBusyStatus(inProgress: inProgress, pending: pending, completed: completed)
+        guard let q = try? JSONDecoder().decode(Payload.self, from: data).queue,
+              min(q.in_progress, q.pending, q.completed) >= 0 else { return nil }
+        return QueueBusyStatus(inProgress: q.in_progress, pending: q.pending, completed: q.completed)
     }
 }

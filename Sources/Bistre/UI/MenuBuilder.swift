@@ -1,7 +1,7 @@
 import BistreCore
 import Cocoa
 
-/// Builds the native macOS main menu bar and Dock menu for Bistre.
+/// Builds the native macOS main menu bar for Bistre.
 enum MenuBuilder {
     struct MainMenuResult {
         let menu: NSMenu
@@ -67,14 +67,13 @@ enum MenuBuilder {
         let serviceItem = NSMenuItem()
         let serviceMenu = NSMenu(title: L10n.t("服务", "Backend"))
         serviceMenu.addItem(makeItem(L10n.t("在默认浏览器中打开", "Open in Default Browser"), action: #selector(AppCoordinator.openInDefaultBrowser), target: target))
-        serviceMenu.addItem(makeItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(AppCoordinator.showConsoleWindow), target: target, key: "l"))
+        serviceMenu.addItem(makeItem(L10n.t("日志与控制台", "Logs & Console"), action: #selector(AppCoordinator.showConsoleWindow), target: target, key: "l"))
         serviceMenu.addItem(makeItem(L10n.t("打开交互终端", "Open Interactive Terminal"), action: #selector(AppCoordinator.openTerminal), target: target, key: "t"))
         serviceMenu.addItem(.separator())
         serviceMenu.addItem(makeItem(L10n.t("重启 InvokeAI", "Restart InvokeAI"), action: #selector(AppCoordinator.restartService), target: target))
         serviceMenu.addItem(makeItem(L10n.t("启动 / 停止 InvokeAI", "Start / Stop InvokeAI"), action: #selector(AppCoordinator.toggleService), target: target))
         serviceMenu.addItem(makeItem(L10n.t("检查 InvokeAI 更新…", "Check InvokeAI Updates…"), action: #selector(AppCoordinator.checkInvokeAIUpdates), target: target))
         serviceMenu.addItem(.separator())
-        serviceMenu.addItem(makeItem(L10n.t("复制最新出图", "Copy Latest Image"), action: #selector(AppCoordinator.copyLatestOutput), target: target))
         serviceMenu.addItem(makeItem(L10n.t("复制诊断报告", "Copy Diagnostics Report"), action: #selector(AppCoordinator.copyDiagnosticsReport), target: target))
         serviceMenu.addItem(.separator())
         serviceMenu.addItem(makeItem(L10n.t("打开 InvokeAI 目录", "Open InvokeAI Folder"), action: #selector(AppCoordinator.openRootDirectory), target: target))
@@ -93,19 +92,6 @@ enum MenuBuilder {
 
         NSApp.windowsMenu = windowMenu
         return MainMenuResult(menu: mainMenu, actualSizeItem: actualSize)
-    }
-
-    static func buildDockMenu(state: ServiceState, queue: QueueActivityState, target: AnyObject) -> NSMenu {
-        let menu = NSMenu()
-        let summary = (state.isHealthy ? queue.statusLabel : nil) ?? state.statusDescription
-        let statusItem = NSMenuItem(title: summary, action: nil, keyEquivalent: "")
-        statusItem.isEnabled = false
-        menu.addItem(statusItem)
-        menu.addItem(.separator())
-
-        menu.addItem(makeItem(L10n.t("实时日志与控制台", "Live Logs & Console"), action: #selector(AppCoordinator.showConsoleWindow), target: target))
-        menu.addItem(makeItem(L10n.t("偏好设置…", "Settings…"), action: #selector(AppCoordinator.showPreferences), target: target))
-        return menu
     }
 
     static func actualSizeTitle(percent: Int) -> String {

@@ -18,7 +18,8 @@
 
 | 角色 | 深色模式 (Dark) | 浅色模式 (Light) | 用途 |
 | :--- | :--- | :--- | :--- |
-| **品牌主色 (Bistre Ink)** | `#b56d3d`（Hover `#c17746`） | `#b56d3d`（Hover `#c17746`） | 主 CTA 按钮、进度条高光渐变（`#9e5e3b` → `#c6834d`）、后台完成状态点 |
+| **品牌主色 (Bistre Ink)** | `#b56d3d`（Hover `#c17746`） | `#b56d3d`（Hover `#c17746`） | 进度条高光渐变（`#9e5e3b` → `#c6834d`）、后台完成状态点 |
+| **深墨按钮底色** | `#9e5e3b` | `#9e5e3b` | 小字号主按钮使用同色系深墨，悬停 `#98562d`，文字 `#faf8f4` |
 | **画布底色** | 跟随 `savedThemeHex`（默认 `#1e1e2e`） | 跟随 `savedThemeHex` | 主窗口、启动页、引导页与安装页底色（原生浮窗使用系统 `windowBackgroundColor` / 毛玻璃） |
 | **主文字** | `#eceef5` / `NSColor.labelColor` | `#1c1e26` / `NSColor.labelColor` | 标题、核心数值、主要选项 |
 | **次文字** | `#9aa0b2` / `NSColor.secondaryLabelColor` | `#5a6070` / `NSColor.secondaryLabelColor` | 副标题、标签、状态说明 |
@@ -29,6 +30,7 @@
 **状态信号点（仅用于 18×18pt 菜单栏图标与控制台状态点）**：
 - 已停止：42% 不透明度线框无点
 - 启停中：`systemOrange`（慢速呼吸）
+- 队列未知使用常亮琥珀色及文字说明。
 - 运行空闲：`systemGreen`（常亮）
 - 生图中：`#38bdf8`（天蓝慢速呼吸）
 - 后台完成待查看：`#c7824d`（Bistre 焦糖金常亮）

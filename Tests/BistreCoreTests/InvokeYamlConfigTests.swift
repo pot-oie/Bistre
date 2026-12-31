@@ -61,6 +61,47 @@ final class InvokeYamlConfigTests: XCTestCase {
         XCTAssertTrue(created.contains("multiuser: false"))
     }
 
+    func testSnapshotCommitPlan() throws {
+        let input = "auto_tiled_decode: false # manual\nenable_partial_loading: false\nmodel_cache_keep_alive_min: 5\n"
+        let settings = EngineSettings(root: "/A", source: input)
+        let noEdits = InvokeYamlConfig.diffChanges(loaded: settings.values, desired: settings.values)
+        XCTAssertTrue(noEdits.isEmpty)
+        let defaults = Dictionary(uniqueKeysWithValues: InvokeYamlConfig.managedFields.map { ($0.key, $0.defaultValue) })
+        XCTAssertEqual(defaults["auto_tiled_decode"], "true")
+        XCTAssertEqual(defaults["enable_partial_loading"], "true")
+        XCTAssertEqual(defaults["model_cache_keep_alive_min"], "0")
+        let changes = InvokeYamlConfig.diffChanges(loaded: settings.values, desired: ["precision": "float32"])
+        XCTAssertEqual(try settings.updatedSource(root: "/A", current: input, changes: changes), input + "precision: float32\n")
+        for (root, text) in [("/B", input), ("/A", input + "# external")] {
+            XCTAssertThrowsError(try settings.updatedSource(root: root, current: text, changes: changes))
+        }
+        for bad in ["-1", "nan", "1e900", "abc", "5\nport: 1"] {
+            XCTAssertThrowsError(try settings.updatedSource(root: "/A", current: input, changes: ["device_working_mem_gb": bad]))
+        }
+        let manual = InvokeYamlConfig.diffChanges(loaded: [:], desired: settings.values)
+        XCTAssertEqual(manual.count, 3)
+        let reset = InvokeYamlConfig.diffChanges(loaded: settings.values, desired: defaults, reset: true)
+        XCTAssertEqual(reset.count, 3)
+        XCTAssertTrue(reset.values.allSatisfy { $0 == nil })
+    }
+
+    func testEditingOnlyUnambiguousScalars() throws {
+        for input in ["models_dir: a\nmodels_dir: b", "models_dir: |\n  dir", "models_dir:\n  path: old"] {
+            let settings = EngineSettings(root: "/A", source: input)
+            XCTAssertThrowsError(try settings.updatedSource(root: "/A", current: input, changes: ["models_dir": "new"]))
+        }
+        let source = "'models_dir': 'it''s here' # custom\r\ncustom: 5\r\n"
+        let snapshot = EngineSettings(root: "/A", source: source)
+        XCTAssertEqual(snapshot.values["models_dir"], "it's here")
+        for path in ["#draft", "true", "0", "a\\b", "one \"two\"", "foo/bar"] {
+            let text = try snapshot.updatedSource(root: "/A", current: source, changes: ["models_dir": path])
+            XCTAssertTrue(text.hasSuffix(" # custom\r\ncustom: 5\r\n"))
+            XCTAssertEqual(InvokeYamlConfig.parseTopLevelValues(from: text)["models_dir"], path)
+        }
+        let zero = InvokeYamlConfig.diffChanges(loaded: [:], desired: ["model_cache_keep_alive_min": "0"])
+        XCTAssertEqual(zero["model_cache_keep_alive_min"] ?? nil, "0")
+    }
+
     func testAtomicFileRoundTripPreservesComments() throws {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent("bistre-yaml-test-\(UUID().uuidString)", isDirectory: true)
@@ -76,7 +117,7 @@ final class InvokeYamlConfigTests: XCTestCase {
         try InvokeYamlConfig.writeContent(initial, invokeRoot: tempDir.path)
         try InvokeYamlConfig.setSingleValue("float32", forKey: "precision", invokeRoot: tempDir.path)
 
-        let reloaded = InvokeYamlConfig.readContent(invokeRoot: tempDir.path)
+        let reloaded = try InvokeYamlConfig.readContent(invokeRoot: tempDir.path)
         XCTAssertTrue(reloaded.contains("# Header comment"))
         XCTAssertTrue(reloaded.contains("precision: float32 # keep me"))
         XCTAssertTrue(reloaded.contains("custom_flag: true"))
@@ -96,7 +137,7 @@ final class InvokeYamlConfigTests: XCTestCase {
             "models_dir": "models",            // already absent & default -> no-op
             "multiuser": "true"                // default, but multiuser keeps explicit value
         ]
-        let changes = InvokeYamlConfig.diffChanges(loaded: loaded, desired: desired)
+        let changes = InvokeYamlConfig.diffChanges(loaded: loaded, desired: desired, reset: true)
         XCTAssertTrue(changes.keys.contains("precision"))
         XCTAssertNil(changes["precision"]!)
         XCTAssertTrue(changes.keys.contains("clear_vram_after_session"))

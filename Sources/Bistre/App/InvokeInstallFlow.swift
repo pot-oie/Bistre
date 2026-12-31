@@ -5,7 +5,6 @@ import Cocoa
 /// InvokeAI updates, and Bistre update alerts—keeping AppCoordinator focused on state coordination.
 final class InvokeInstallFlow {
     private let logBuffer: LogRingBuffer
-    private let processManager: BackendProcessManager
     private let invokeUpdater: InvokeUpdater
     private let mainWindowController: MainWebWindowController
     private let sparkleUpdater = SparkleUpdaterBridge()
@@ -17,17 +16,16 @@ final class InvokeInstallFlow {
     var onStartService: (() -> Void)?
     var onShowConsole: (() -> Void)?
     var onShowPreferences: (() -> Void)?
-    var onUpdateState: ((ServiceState) -> Void)?
+    var canInstall: (() -> Bool)?
+    var onUpgrade: ((String?, String, String) -> Void)?
     var onClearPendingUpdate: ((UpdateTarget) -> Void)?
 
     init(
         logBuffer: LogRingBuffer,
-        processManager: BackendProcessManager,
         invokeUpdater: InvokeUpdater,
         mainWindowController: MainWebWindowController
     ) {
         self.logBuffer = logBuffer
-        self.processManager = processManager
         self.invokeUpdater = invokeUpdater
         self.mainWindowController = mainWindowController
     }
@@ -42,6 +40,21 @@ final class InvokeInstallFlow {
         }
     }
 
+    private func selectRoot(_ path: String) {
+        let cfg = ConfigStore.shared
+        if cfg.invokeRoot != path { onClearPendingUpdate?(.invokeAI) }
+        cfg.invokeRoot = path
+        logBuffer.updateLogFilePath(cfg.logFilePath)
+    }
+
+    private func inspectEnvironment(_ root: String, completion: @escaping (Bool, Bool) -> Void) {
+        EngineSettings.io.async {
+            let bin = FileManager.default.isExecutableFile(atPath: "\(root)/.venv/bin/invokeai-web")
+            let python = FileManager.default.isExecutableFile(atPath: "\(root)/.venv/bin/python")
+            DispatchQueue.main.async { completion(bin, python) }
+        }
+    }
+
     func pickRootDirectoryAndStart() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -50,20 +63,21 @@ final class InvokeInstallFlow {
         panel.message = L10n.t("请选择包含 .venv 的 InvokeAI 根目录", "Select your InvokeAI root directory containing .venv")
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self = self, response == .OK, let url = panel.url else { return }
-            let binPath = "\(url.path)/.venv/bin/invokeai-web"
-            if FileManager.default.isExecutableFile(atPath: binPath) {
-                ConfigStore.shared.invokeRoot = url.path
-                self.logBuffer.updateLogFilePath(ConfigStore.shared.logFilePath)
-                self.onStartService?()
-            } else {
-                let alert = NSAlert()
-                alert.messageText = L10n.t("未检测到 InvokeAI 环境", "InvokeAI Not Found")
-                alert.informativeText = L10n.t(
-                    "所选目录下未找到 .venv/bin/invokeai-web，请重新选择正确的 InvokeAI 根目录。",
-                    "Could not find .venv/bin/invokeai-web inside the selected folder."
-                )
-                alert.addButton(withTitle: L10n.t("好的", "OK"))
-                alert.runModal()
+            self.inspectEnvironment(url.path) { bin, _ in
+                guard self.canInstall?() == true else { return }
+                if bin {
+                    self.selectRoot(url.path)
+                    self.onStartService?()
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = L10n.t("未检测到 InvokeAI 环境", "InvokeAI Not Found")
+                    alert.informativeText = L10n.t(
+                        "所选目录下未找到 .venv/bin/invokeai-web，请重新选择正确的 InvokeAI 根目录。",
+                        "Could not find .venv/bin/invokeai-web inside the selected folder."
+                    )
+                    alert.addButton(withTitle: L10n.t("好的", "OK"))
+                    alert.runModal()
+                }
             }
         }
         presentPanel(panel, completion: finish)
@@ -90,19 +104,24 @@ final class InvokeInstallFlow {
 
     func resumePendingInstall() {
         let target = lastInstallTargetRoot ?? ConfigStore.shared.invokeRoot
-        runFreshInvokeInstall(into: target)
+        runFreshInvokeInstall(into: target, resume: true)
     }
 
-    private func runFreshInvokeInstall(into targetPath: String) {
-        lastInstallTargetRoot = targetPath
-        let existingBin = "\(targetPath)/.venv/bin/invokeai-web"
-        if FileManager.default.isExecutableFile(atPath: existingBin) {
-            ConfigStore.shared.invokeRoot = targetPath
-            onStartService?()
-            return
+    private func runFreshInvokeInstall(into targetPath: String, resume: Bool = false) {
+        let previousRoot = ConfigStore.shared.invokeRoot
+        inspectEnvironment(targetPath) { [weak self] bin, python in
+            guard let self, self.canInstall?() == true, previousRoot == ConfigStore.shared.invokeRoot else { return }
+            if bin && !resume {
+                self.selectRoot(targetPath)
+                self.onStartService?()
+                return
+            }
+            self.install(targetPath, isResumingVenv: python)
         }
+    }
 
-        let isResumingVenv = FileManager.default.isExecutableFile(atPath: "\(targetPath)/.venv/bin/python")
+    private func install(_ targetPath: String, isResumingVenv: Bool) {
+        lastInstallTargetRoot = targetPath
         let cfg = ConfigStore.shared
         let mirrorLabel = cfg.effectivePyPIIndexURL != nil
             ? cfg.pypiMirrorPreset.displayName
@@ -121,17 +140,17 @@ final class InvokeInstallFlow {
             guard let self = self else { return }
             switch outcome {
             case .succeeded:
-                ConfigStore.shared.invokeRoot = targetPath
+                self.selectRoot(targetPath)
                 self.onStartService?()
             case .cancelled:
-                self.mainWindowController.showErrorPage(
-                    title: L10n.t("安装已暂停", "Installation Paused"),
+                self.mainWindowController.showServicePage(
+                    kind: .paused, title: L10n.t("安装已暂停", "Installation Paused"),
                     detail: L10n.t("已下载的部分已保留，随时可点击下方按钮继续安装。", "Already downloaded files are preserved. Click below to continue anytime."),
                     showPreferencesButton: true,
                     showResumeInstallButton: true
                 )
             case .failed:
-                self.mainWindowController.showErrorPage(
+                self.mainWindowController.showServicePage(
                     title: L10n.t("InvokeAI 安装未完成", "InvokeAI Installation Failed"),
                     detail: message ?? L10n.t("已下载的部分已保留，请查看日志或切换镜像后继续安装。", "Downloaded files are preserved. Check logs or switch mirror and retry."),
                     showPreferencesButton: true,
@@ -142,14 +161,21 @@ final class InvokeInstallFlow {
     }
 
     // MARK: - InvokeAI Update Flow
-    func checkInvokeAIUpdates(runningVersion: String?, queueState: QueueActivityState) {
+    func checkInvokeAIUpdates(runningVersion: String?) {
         if invokeUpdater.isUpdating {
             onShowConsole?()
             return
         }
 
-        let cfg = ConfigStore.shared
-        guard FileManager.default.isExecutableFile(atPath: cfg.invokeBinPath) else {
+        let root = ConfigStore.shared.invokeRoot
+        inspectEnvironment(root) { [weak self] bin, _ in
+            guard let self, ConfigStore.shared.invokeRoot == root, !self.invokeUpdater.isUpdating else { return }
+            self.checkVersion(root: root, installed: bin, runningVersion: runningVersion)
+        }
+    }
+
+    private func checkVersion(root: String, installed: Bool, runningVersion: String?) {
+        guard installed else {
             let alert = NSAlert()
             alert.messageText = L10n.t("未检测到 InvokeAI 环境", "InvokeAI Not Found")
             alert.informativeText = L10n.t(
@@ -166,7 +192,7 @@ final class InvokeInstallFlow {
 
         logBuffer.appendSystem("正在查询 InvokeAI 最新版本…")
         invokeUpdater.checkLatestVersion(runningVersion: runningVersion) { [weak self] result in
-            guard let self = self else { return }
+            guard let self, root == ConfigStore.shared.invokeRoot, !self.invokeUpdater.isUpdating else { return }
 
             if let latest = result.latestVersion {
                 ConfigStore.shared.lastInvokeUpdateCheckAt = Date().timeIntervalSince1970
@@ -175,8 +201,7 @@ final class InvokeInstallFlow {
                         currentVersion: result.localVersion,
                         latestVersion: latest,
                         sourceLabel: result.sourceLabel,
-                        releaseNotesURL: result.releaseNotesURL,
-                        queueState: queueState
+                        releaseNotesURL: result.releaseNotesURL
                     )
                 } else {
                     self.onClearPendingUpdate?(.invokeAI)
@@ -220,9 +245,9 @@ final class InvokeInstallFlow {
         currentVersion: String?,
         latestVersion: String,
         sourceLabel: String?,
-        releaseNotesURL: URL,
-        queueState: QueueActivityState
+        releaseNotesURL: URL
     ) {
+        let root = ConfigStore.shared.invokeRoot
         let currentText = currentVersion.map { "v\($0)" } ?? L10n.t("未知", "unknown")
         let subtitle = sourceLabel.map { L10n.t("查询来源：\($0)", "Source: \($0)") }
             ?? L10n.t("升级前会自动备份 invokeai.db 数据库", "invokeai.db will be backed up automatically")
@@ -235,12 +260,7 @@ final class InvokeInstallFlow {
             primaryTitle: L10n.t("立即更新", "Update"),
             showReleaseNotes: true,
             onPrimary: { [weak self] in
-                self?.onClearPendingUpdate?(.invokeAI)
-                self?.confirmAndStartInvokeUpgrade(
-                    currentVersion: currentVersion,
-                    targetVersion: latestVersion,
-                    queueState: queueState
-                )
+                self?.onUpgrade?(currentVersion, latestVersion, root)
             },
             onReleaseNotes: {
                 NSWorkspace.shared.open(releaseNotesURL)
@@ -258,77 +278,52 @@ final class InvokeInstallFlow {
         )
     }
 
-    private func confirmAndStartInvokeUpgrade(
-        currentVersion: String?,
-        targetVersion: String,
-        queueState: QueueActivityState
-    ) {
-        if case .busy(let inProgress, let pending) = queueState {
-            let alert = NSAlert()
-            alert.messageText = L10n.t("InvokeAI 当前正在生图", "InvokeAI Jobs Are Running")
-            alert.informativeText = L10n.t(
-                "当前有 \(inProgress) 个进行中、\(pending) 个排队中的任务。立即更新将停止 InvokeAI 并中断当前任务，确定继续吗？",
-                "There are \(inProgress) active and \(pending) queued jobs. Updating now will stop InvokeAI. Continue?"
-            )
-            alert.addButton(withTitle: L10n.t("停止任务并更新", "Stop Jobs & Update"))
-            alert.addButton(withTitle: L10n.t("取消", "Cancel"))
-            if alert.runModal() != .alertFirstButtonReturn {
-                return
-            }
-        }
-
+    func runUpgrade(currentVersion: String?, targetVersion: String, root: String) {
         let cfg = ConfigStore.shared
         let mirrorLabel = cfg.effectivePyPIIndexURL != nil
             ? cfg.pypiMirrorPreset.displayName
             : L10n.t("PyPI 官方源", "Official PyPI")
 
-        onUpdateState?(.stopping)
         mainWindowController.showInstallProgressPage(
             title: L10n.t("正在更新 InvokeAI 至 v\(targetVersion)", "Updating InvokeAI to v\(targetVersion)"),
-            targetPath: cfg.invokeRoot,
+            targetPath: root,
             mirrorLabel: mirrorLabel,
             isResumingVenv: true
         )
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        self.invokeUpdater.upgradeInvokeAI(
+            currentVersion: currentVersion,
+            targetVersion: targetVersion,
+            root: root
+        ) { [weak self] outcome, message in
             guard let self = self else { return }
-            self.processManager.stopSync(includeExternal: true, timeoutSeconds: 5.0)
-
-            DispatchQueue.main.async {
-                self.onUpdateState?(.idle)
-                self.invokeUpdater.upgradeInvokeAI(
-                    currentVersion: currentVersion,
-                    targetVersion: targetVersion
-                ) { [weak self] outcome, message in
-                    guard let self = self else { return }
-                    switch outcome {
-                    case .succeeded:
-                        if ConfigStore.shared.didApplyZhCNLocalePatch {
-                            let tip = NSAlert()
-                            tip.alertStyle = .informational
-                            tip.messageText = L10n.t("InvokeAI 已更新", "InvokeAI Updated")
-                            tip.informativeText = L10n.t(
-                                "你此前应用过增强简体中文界面补丁。升级可能会覆盖前端语言文件，如需继续使用增强中文，请前往「偏好设置 → 高级」重新应用。",
-                                "You previously applied the enhanced zh-CN WebUI patch. Upgrades overwrite frontend locales; you can reapply it in Settings → Advanced."
-                            )
-                            tip.addButton(withTitle: L10n.t("知道了", "OK"))
-                            tip.runModal()
-                        }
-                        self.onStartService?()
-                    case .cancelled:
-                        self.mainWindowController.showErrorPage(
-                            title: L10n.t("InvokeAI 更新已取消", "InvokeAI Update Cancelled"),
-                            detail: message ?? L10n.t("已下载的依赖包已保留本地缓存，可随时重启原版本或再次更新。", "Downloaded packages are cached locally. You can restart or update again anytime."),
-                            showPreferencesButton: true
-                        )
-                    case .failed:
-                        self.mainWindowController.showErrorPage(
-                            title: L10n.t("InvokeAI 更新未完成", "InvokeAI Update Failed"),
-                            detail: message ?? L10n.t("请打开实时日志查看详细输出。", "Open Live Logs for detailed output."),
-                            showPreferencesButton: true
-                        )
-                    }
+            switch outcome {
+            case .succeeded:
+                self.onClearPendingUpdate?(.invokeAI)
+                if ConfigStore.shared.localePatchRoot == root {
+                    let tip = NSAlert()
+                    tip.alertStyle = .informational
+                    tip.messageText = L10n.t("InvokeAI 已更新", "InvokeAI Updated")
+                    tip.informativeText = L10n.t(
+                        "你此前应用过增强简体中文界面补丁。升级可能会覆盖前端语言文件，如需继续使用增强中文，请前往「偏好设置 → 高级」重新应用。",
+                        "You previously applied the enhanced zh-CN WebUI patch. Upgrades overwrite frontend locales; you can reapply it in Settings → Advanced."
+                    )
+                    tip.addButton(withTitle: L10n.t("知道了", "OK"))
+                    tip.runModal()
                 }
+                self.onStartService?()
+            case .cancelled:
+                self.mainWindowController.showServicePage(
+                    kind: .paused, title: L10n.t("InvokeAI 更新已取消", "InvokeAI Update Cancelled"),
+                    detail: message ?? L10n.t("已下载的依赖包已保留本地缓存，可随时重启原版本或再次更新。", "Downloaded packages are cached locally. You can restart or update again anytime."),
+                    showPreferencesButton: true
+                )
+            case .failed:
+                self.mainWindowController.showServicePage(
+                    title: L10n.t("InvokeAI 更新未完成", "InvokeAI Update Failed"),
+                    detail: message ?? L10n.t("请打开实时日志查看详细输出。", "Open Live Logs for detailed output."),
+                    showPreferencesButton: true
+                )
             }
         }
     }
@@ -384,9 +379,9 @@ final class InvokeInstallFlow {
 
     func presentCombinedUpdateAlert(
         bistre: AvailableUpdate,
-        invoke: AvailableUpdate,
-        queueState: QueueActivityState
+        invoke: AvailableUpdate
     ) {
+        let root = ConfigStore.shared.invokeRoot
         let bistreCur = bistre.currentVersion.map { "v\($0)" } ?? "v\(AboutWindowController.appVersionString)"
         let invokeCur = invoke.currentVersion.map { "v\($0)" } ?? L10n.t("未知", "unknown")
 
@@ -398,12 +393,7 @@ final class InvokeInstallFlow {
             primaryTitle: L10n.t("立即更新", "Update"),
             showReleaseNotes: true,
             onPrimary: { [weak self] in
-                self?.onClearPendingUpdate?(.invokeAI)
-                self?.confirmAndStartInvokeUpgrade(
-                    currentVersion: invoke.currentVersion,
-                    targetVersion: invoke.latestVersion,
-                    queueState: queueState
-                )
+                self?.onUpgrade?(invoke.currentVersion, invoke.latestVersion, root)
             },
             onReleaseNotes: {
                 NSWorkspace.shared.open(invoke.releaseURL)

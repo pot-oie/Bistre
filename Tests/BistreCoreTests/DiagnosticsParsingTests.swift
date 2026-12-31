@@ -61,4 +61,68 @@ final class DiagnosticsParsingTests: XCTestCase {
             XCTAssertEqual(NetworkDiagnostics.parseSystemProxySettings(c.dict), c.expected)
         }
     }
+
+    func testQueueAndIdentityContracts() {
+        for counts in ["{}", #"{"pending":1,"in_progress":0}"#,
+                       #"{"in_progress":false,"pending":0,"completed":0}"#,
+                       #"{"pending":0,"in_progress":-1,"completed":0}"#] {
+            XCTAssertNil(HealthMonitor.parseQueueStatus(from: Data("{\"queue\":\(counts)}".utf8)))
+        }
+        for issue in [QueueIssue.unavailable, .invalid, .unauthorized] {
+            XCTAssertFalse(QueueReading.unknown(issue).safeToStop)
+        }
+        for (running, pending, safe) in [(0,0,true), (0,1,false), (1,0,false)] {
+            let jobs = QueueBusyStatus(inProgress: running, pending: pending, completed: 2)
+            XCTAssertEqual(QueueReading.known(jobs).safeToStop, safe)
+        }
+        for (before, after, expected) in [(10,10,0), (3,0,0), (4,6,2)] {
+            XCTAssertEqual(QueueReading.completionDelta(from: before, to: after), expected)
+        }
+        XCTAssertTrue(HealthMonitor.isSetupStatus(Data(#"{"setup_required":false,"multiuser_enabled":true}"#.utf8)))
+        XCTAssertFalse(HealthMonitor.isSetupStatus(Data(#"{"version":"1.2.3"}"#.utf8)))
+        for v in ["ok", "7", "7.0 beta", "<html>"] {
+            XCTAssertNil(HealthMonitor.parseAppVersion(from: Data("{\"version\":\"\(v)\"}".utf8)))
+        }
+    }
+
+    func testExternalLaunchIdentity() {
+        let bin = "/A/.venv/bin/invokeai-web"
+        let cases: [([String], Bool)] = [
+            ([bin, "--root", "/A"], true), (["/A/.venv/bin/python3.12", bin, "--root=/A"], true),
+            (["other", bin], false), (["python", "other", bin], false), ([bin, "--root"], false),
+            ([bin, "--root=/B"], false), ([bin, "--root", "/A", "--root", "/B"], false),
+            (["/B/.venv/bin/invokeai-web"], false)
+        ]
+        for (args, valid) in cases {
+            XCTAssertEqual(ExternalService.matchesLaunch(args, bin: bin, root: "/A"), valid)
+        }
+    }
+
+    func testWebPermissions() throws {
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:9090"))
+        for (url, allowed) in [("http://127.0.0.1:9090/gallery", true), ("http://localhost:9090", false),
+                               ("https://127.0.0.1:9090", false), ("http://127.0.0.1:9091", false),
+                               ("about:blank", false), ("http://name@127.0.0.1:9090", false)] {
+            XCTAssertEqual(WebPageRole.matchesOrigin(try XCTUnwrap(URL(string: url)), base: base), allowed)
+        }
+        let cases: [(WebPageRole, String, Bool)] = [
+            (.workspace,"restart",false), (.workspace,"queueSnapshot",true), (.workspace,"installInvokeAI",false),
+            (.onboarding,"installInvokeAI",true), (.installing,"openConsole",true), (.installing,"cancelInstall",true),
+            (.installing,"restart",false), (.inactive,"openConsole",false), (.error(resumable:false),"resumeInstall",false),
+            (.error(resumable:true),"resumeInstall",true), (.onboarding,"saveBlob",false)
+        ]
+        for (role, action, allowed) in cases { XCTAssertEqual(role.allows(action), allowed) }
+        for (color, valid) in [("#1234af",true), ("000000",false), ("#fff;xx",false), ("#abcdef ",false)] {
+            XCTAssertEqual(WebPageRole.validTheme(color), valid)
+        }
+    }
+
+    func testOutputDirectoryResolution() {
+        let cases = [("", "", "/root/outputs"), ("folder name", "", "/root/folder name"),
+                     ("/Volumes/Images", "", "/Volumes/Images"), ("images", "/Volumes/Custom", "/Volumes/Custom")]
+        for (yaml, env, expected) in cases {
+            XCTAssertEqual(RuntimeSession.outputPath(root: "/root", values: ["outputs_dir": yaml],
+                environment: ["INVOKEAI_OUTPUTS_DIR": env]), expected)
+        }
+    }
 }

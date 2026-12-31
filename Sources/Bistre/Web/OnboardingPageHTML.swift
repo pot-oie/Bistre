@@ -22,8 +22,8 @@ enum OnboardingPageHTML {
 
         let title = L10n.t("欢迎使用 Bistre", "Welcome to Bistre")
         let tagline = L10n.t(
-            "InvokeAI 的轻量级原生 macOS 启动器与桌面壳",
-            "Lightweight native macOS launcher & desktop shell for InvokeAI"
+            "在 Mac 上运行本地 InvokeAI",
+            "Run InvokeAI locally on your Mac"
         )
         let statusLine = L10n.t(
             "未在 <span class=\"mono\">\(LoadingPageHTML.escapeHTML(displayPath))</span> 检测到本地环境",
@@ -74,13 +74,14 @@ enum OnboardingPageHTML {
                 background: \(bg);
                 color: \(fg);
                 font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-                height: 100vh;
+                min-height: 100vh;
+                padding: 44px 0;
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 user-select: none;
                 position: relative;
-                overflow: hidden;
+                overflow-y: auto;
             }
             .paper-grain {
                 position: fixed;
@@ -91,7 +92,7 @@ enum OnboardingPageHTML {
                 mix-blend-mode: overlay;
             }
             .lang-switch {
-                position: fixed;
+                position: absolute;
                 top: 18px;
                 right: 20px;
                 z-index: 2;
@@ -156,6 +157,7 @@ enum OnboardingPageHTML {
                 margin-bottom: 24px;
             }
             .mono {
+                overflow-wrap: anywhere;
                 font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
                 font-size: 11.5px;
                 color: \(subFg);
@@ -224,11 +226,11 @@ enum OnboardingPageHTML {
             }
             button:hover { background: \(controlHoverBg); }
             button.primary {
-                background: #b56d3d;
+                background: #9e5e3b;
                 color: #faf8f4;
                 font-weight: 600;
             }
-            button.primary:hover { background: #c17746; }
+            button.primary:hover { background: #98562d; }
             button:active { transform: scale(0.985); }
             .footer-link {
                 display: inline-block;
@@ -240,6 +242,16 @@ enum OnboardingPageHTML {
             .footer-link:hover {
                 color: \(fg);
                 background: transparent;
+            }
+            :is(select,button):focus-visible { outline: 2px solid #b56d3d; outline-offset: 3px; }
+            .status-line, .footer-link { color: \(subFg); }
+            @media (max-width: 390px) {
+                .form-row { flex-direction: column; align-items: stretch; gap: 5px; text-align: left; }
+                .form-row select { width: 100%; }
+                .actions { grid-template-columns: 1fr; }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                * { transition: none !important; transform: none !important; }
             }
         </style>
         </head>

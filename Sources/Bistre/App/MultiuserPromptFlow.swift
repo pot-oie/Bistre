@@ -9,38 +9,21 @@ enum MultiuserPromptFlow {
     /// Checks `invokeai.yaml` before launching InvokeAI.
     /// If `multiuser` is not explicitly set and the user hasn't dismissed the prompt,
     /// presents a native whitespace chooser (recommending `multiuser: false` for local single-user).
-    static func promptIfNeededBeforeStart(invokeRoot: String, allowLANAccess: Bool) {
-        let cfg = ConfigStore.shared
-        guard !cfg.didDismissMultiuserPrompt else { return }
-
-        let content = InvokeYamlConfig.readContent(invokeRoot: invokeRoot)
-        guard !InvokeYamlConfig.hasExplicitKey(in: content, key: "multiuser") else { return }
-
-        guard let result = presentChooserPanel(allowLANAccess: allowLANAccess) else {
-            return
-        }
-        if result.dontAskAgain {
-            cfg.didDismissMultiuserPrompt = true
-        }
-        try? InvokeYamlConfig.setSingleValue(
-            result.useMultiuser ? "true" : "false",
-            forKey: "multiuser",
-            invokeRoot: invokeRoot
-        )
+    static func promptIfNeededBeforeStart(settings: EngineSettings, allowLANAccess: Bool) -> ChoiceResult? {
+        guard !ConfigStore.shared.didDismissMultiuserPrompt,
+              !InvokeYamlConfig.hasExplicitKey(in: settings.source, key: "multiuser") else { return nil }
+        return presentChooserPanel(allowLANAccess: allowLANAccess)
     }
 
-    /// Shows a concise safety notice when LAN access is enabled alongside `multiuser: false`.
-    static func warnIfLANWithSingleUser(invokeRoot: String) {
-        let content = InvokeYamlConfig.readContent(invokeRoot: invokeRoot)
-        let values = InvokeYamlConfig.parseTopLevelValues(from: content)
-        guard values["multiuser"] == "false" else { return }
+    static func warnIfLANWithSingleUser(values: [String: String]) {
+        guard values["multiuser"]?.lowercased() == "false" else { return }
 
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.t("局域网访问安全提示", "LAN Access Security Notice")
         alert.informativeText = L10n.t(
-            "你已开启「允许局域网访问 (0.0.0.0)」，同时 invokeai.yaml 中 multiuser 为 false。同一局域网下的其他设备无需登录即可访问 InvokeAI。\n如在公共网络中使用，建议前往「引擎配置」开启多用户模式。",
-            "LAN access (0.0.0.0) is enabled while multiuser is set to false in invokeai.yaml. Devices on the same network can access InvokeAI without logging in.\nConsider enabling multiuser mode in Engine Config on shared networks."
+            "你已开启「允许局域网访问 (0.0.0.0)」，同时 invokeai.yaml 中 multiuser 为 false。同一局域网下的其他设备无需登录即可访问 InvokeAI。\n如在公共网络中使用，建议前往「生成与内存」开启多用户模式。",
+            "LAN access (0.0.0.0) is enabled while multiuser is set to false in invokeai.yaml. Devices on the same network can access InvokeAI without logging in.\nConsider enabling multiuser mode in Generation on shared networks."
         )
         alert.addButton(withTitle: L10n.t("知道了", "OK"))
         alert.runModal()
@@ -94,12 +77,12 @@ enum MultiuserPromptFlow {
 
         let subtitleText = allowLANAccess
             ? L10n.t(
-                "已开启局域网访问，随时可在「偏好设置 → 引擎配置」调整",
-                "LAN access is on. Change anytime in Settings → Engine Config."
+                "已开启局域网访问，随时可在「偏好设置 → 生成与内存」调整",
+                "LAN access is on. Change anytime in Settings → Generation."
             )
             : L10n.t(
-                "随时可在「偏好设置 → 引擎配置」中更改此选项",
-                "You can change this anytime in Settings → Engine Config."
+                "随时可在「偏好设置 → 生成与内存」中更改此选项",
+                "You can change this anytime in Settings → Generation."
             )
         let subtitleLabel = NSTextField(labelWithString: subtitleText)
         subtitleLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)

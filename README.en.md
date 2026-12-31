@@ -18,25 +18,27 @@
 
 ## Features
 
-- **Performance-First, Zero Contention with Generation**: Adaptive idle polling backoff, on-demand background telemetry (`proc_listchildpids` subtree queries only when menu/console is open), lazy console layout with strict memory bounds when hidden, and frame-cached status bar breathing icons keep CPU and memory overhead near zero over multi-day runs.
-- **True Single-Process Native macOS Feel**: Main window, Dock presence, `⌘Tab` switching, standard macOS menu bar, fullscreen support, persisted page zoom (`⌘+`/`⌘-`/`⌘0`), and window frame/fullscreen state persistence all belong to one native app. Closing the main window (`⌘W`) hides it without destroying the canvas state—clicking the Dock icon restores your workspace in **0 ms**.
+- **Resource use**  Settings and Live Logs open on demand. Hidden consoles unsubscribe from logs. A background worker filters batches, while the menu bar reuses cached animation frames. Busy sessions check Swap without walking the process tree unless you open a monitoring view.
+- **True Single-Process Native macOS Feel**: Main window, Dock presence, `⌘Tab` switching, standard macOS menu bar, fullscreen support, persisted page zoom (`⌘+`/`⌘-`/`⌘0`), and window frame/fullscreen state persistence all belong to one native app. Closing the main window (`⌘W`) hides it without destroying the canvas state—clicking the Dock icon restores your workspace.
 - **Adaptive Theme Titlebar & Flicker-Free Overlay Splash**: Automatically observes InvokeAI theme switches (such as Mocha / Dark / Light), syncing the native window background and light/dark appearance in real time. Startup runs as a layered overlay splash that probes React SPA mount & paint readiness (`requestAnimationFrame`) before cross-dissolving smoothly into the workspace.
 - **POSIX Process Group Management, Smart Sleep & Safe Shutdown**:
-  - Launches local `invokeai-web` in an isolated POSIX process group (`setpgid` / `killpg`), cleanly reclaiming Python/MPS worker processes on exit.
+  - Starts the local backend in its own process group with `posix_spawn` and waits for the group to exit. Root and port changes apply on the next start.
   - **Smart Caffeinate**: Automatically holds an `IOPMAssertion` to prevent Mac sleep while generation jobs are active, and releases it immediately once the queue becomes idle.
-  - **Smart Quit Protection**: Queries `/api/v1/queue/default/status` before quitting—only prompts when generation/queued tasks are active, and exits immediately when idle.
-  - **External Process Boundary**: If attached to an externally started InvokeAI server, prompts whether to keep it running or stop it on quit.
+  - **Smart Quit Protection** rechecks the queue on protected quit, stop, restart and upgrade. Busy or unknown queues default to Cancel. In multi-user mode the workspace can share queue counts without passing credentials.
+  - **External servers** keep running by default on quit. Stopping one requires confirmation and a fresh listener identity check.
 - **Diagnostics, Resource Telemetry & Terminal Workflow**:
-  - **Menu Bar, 6-State Signal Dot & Proactive Performance Alerts**: Minimalist 18×18pt calligraphic Ensō ring icon with 6 states; shows live generation step progress & speed (`12/20 (3.3s/it)`) right in the menu status line; native **segmented memory bar view** tracks CPU + Metal/MPS unified memory (`ri_phys_footprint`), session peak, memory pressure, **loaded model summary**, and **explicit Swap warnings (≥ 4 GB)**. When logs report VRAM shortfalls, MPS attention overhead, or high Swap during generation, a dismissible frosted toast appears in the main window with one-click shortcuts to **Engine Config** or **Live Logs** (zero extra network polling). Also includes one-click **Copy Latest Image**, copyable **LAN Access URL**, and a compact **Tools & Updates** submenu.
+  - **Quick actions**  Use the menu bar to show the main window, open Logs & Console, or start and stop InvokeAI. Restart is available while the service is running. Find the interactive terminal under Tools & Updates. Right-click the Dock icon for the standard macOS menu.
+  - **Menu bar and performance alerts**  Open the menu for generation steps, process memory, sampled peak, recent model loads and Swap usage. Hover over the model list to compare model size with device memory reported at load. Performance alerts take priority over update notices.
   - **Built-in InvokeAI Installer, Updater, Mirrors & Download Proxy**:
     - **One-Click Fresh Install**: If no local InvokeAI is detected on first launch, the onboarding page lets you optionally pick PyPI/HF mirrors and install a standard Python 3.12 `.venv` InvokeAI environment from scratch (prefers `uv`, falls back to `pip`)—or connect an existing folder with zero vendor lock-in.
     - **Silent Auto-Update, In-App Toast & Sparkle 2 Self-Updater**: Performs delayed, 24-hour throttled silent checks for both Bistre and InvokeAI (with `Timer.tolerance`, opt-out toggle in Settings, and per-version "Skip This Version"). Newly found versions appear as a dismissible corner toast and menu bar entry, opening a centered native whitespace update panel. Bistre itself integrates **Sparkle 2** for EdDSA-verified in-app download, install, and relaunch (gracefully falling back to GitHub Releases if unconfigured).
     - **Rate-Limit-Free Version Check**: Queries the configured PyPI mirror (PEP 503 Simple API) or official PyPI JSON API (with GitHub web redirect fallback)—completely avoiding GitHub REST API's 60/h anonymous IP limit on shared proxies.
-    - **Safe One-Click Upgrade**: Automatically checks active queue jobs, stops the backend, backs up `databases/invokeai.db`, runs `uv` (or `pip`) upgrade with live log streaming in the Console, and restarts InvokeAI on completion.
+    - **One-click upgrades** verify shutdown, create a checked SQLite snapshot including committed WAL data in the configured database directory, and stop on backup failure. Bistre installs the selected version via `uv` or `pip` and checks it before restarting. Open logs or cancel from the progress page.
+    - **Progress and recovery**  Installation shows the current stage and elapsed time. Stopping, pausing and failures have distinct actions. Port conflicts open Connection settings. Error details expand for copying.
     - **PyPI / Hugging Face Mirrors & Download Proxy (Complementary)**: Configure mirror presets (Official, Tsinghua TUNA, Aliyun, USTC, HF-Mirror, or custom URLs) to inject `PIP_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, and `HF_ENDPOINT` (HF Mirror accelerates Hugging Face downloads directly without using proxy traffic). Settings also provides an optional **Download Proxy** (with one-click macOS system proxy detection), injected non-invasively via `INVOKEAI_DOWNLOAD_PROXY` for Civitai/direct URLs without modifying `invokeai.yaml`.
-  - **Modern SwiftUI Grouped Settings & `invokeai.yaml` Editor**: 4-tab native macOS grouped-card Settings UI with a zero-dependency, comment-preserving editor for 12 Apple Silicon high-frequency `invokeai.yaml` options (preserving comments/unmanaged keys, skipping Bistre-managed `host`/`port`, pruning keys back to defaults except explicit `multiuser`). Saving backend-affecting changes shows a gentle restart confirmation (protecting active generation queues), and first launch provides a clean dual-card user mode chooser with LAN security guidance.
-  - **Optional Enhanced `zh-CN` WebUI Patch**: Bundles AI-generated InvokeAI 7.0.1 `zh-CN` locale files (not manually proofread) in **Settings → Advanced** with one-click Apply & Restore. Dynamically locates frontend `dist`, safely regex-unlocks readiness gates, backs up originals first, and offers one-click cache-clearing WebUI force reload (no backend restart needed).
-  - **Floating Live Log Console (`⌘L`)**: Non-activating `NSPanel` with persisted frame/position, bounded in-memory ring buffer (5,000 lines), async 10 MB log rotation in `~/Library/Logs/Bistre/` (keeping your InvokeAI folder clean), level-based syntax highlighting, keyword filtering, live RSS badge, and one-click **Copy Diagnostics Report**.
+  - **Settings**  Connection groups host, model and output paths. Generation contains memory and startup options. Tools & Updates → Open Outputs Folder uses the running session’s output path. Switching roots reloads the draft and conflicting edits stop the save. Only edited YAML fields are written. Clearing text or resetting defaults removes overrides.
+  - **Enhanced Simplified Chinese**  Settings → Advanced bundles AI additions to the [InvokeAI 7.0.1 translation](https://github.com/invoke-ai/InvokeAI/blob/v7.0.1/invokeai/frontend/webv2/public/locales/zh-CN.json), without manual proofreading. Restore verifies a per-build backup or an exact legacy 7.0.1 patch against the official wheel. Modified or mismatched files block restoration.
+  - **Floating Live Log Console (`⌘L`)**: Non-activating `NSPanel` with persisted frame/position, bounded in-memory ring buffer (5,000 lines and 2 MiB, 16 KiB per line), async 10 MB log rotation in `~/Library/Logs/Bistre/` (keeping your InvokeAI folder clean), level-based syntax highlighting, keyword filtering, live RSS badge, and one-click **Copy Diagnostics Report** (omits raw logs, private paths and argument values).
   - **Interactive Terminal (`⌘T`)**: Launches **Ghostty** by default (also supports Terminal.app, iTerm2, and Warp) inside your InvokeAI root with `.venv` and configured mirror env vars automatically activated.
 - **System Polish**:
   - Built-in English & Simplified Chinese UI localization with live switching.
@@ -81,7 +83,7 @@ BISTRE_SIGN_IDENTITY="Bistre Local Dev" ./Scripts/bundle.sh
 | :--- | :--- |
 | `⌃⌥I` | Global toggle / focus Bistre window (works in any app) |
 | `⌘1` | Show and focus main window |
-| `⌘L` | Open Live Log & Console |
+| `⌘L` | Open Logs & Console |
 | `⌘T` | Open interactive terminal with `.venv` activated (default: Ghostty) |
 | `⌘,` | Open Preferences |
 | `⌘W` | Hide current window (keeps backend & canvas alive) |
@@ -115,7 +117,7 @@ Bistre/
 │   └── Bistre/
 │       ├── App/                   # Entry point, AppDelegate, AppCoordinator, install/update flow, auto-update scheduler, Sparkle 2 bridge, wake & global hotkey monitor
 │       ├── Web/                   # WKWebView window, overlay splash, JS bridge, loading/onboarding/diagnostic templates
-│       └── UI/                    # Menu bar, main/Dock menu builder, non-activating console/preferences/update/about panels, in-app update toast, terminal launcher, image pasteboard
+│       └── UI/                    # Menu bar, main menu builder, non-activating console/preferences/update/about panels, in-app update toast, terminal launcher
 └── Tests/
     └── BistreCoreTests/           # Lean table-driven unit tests for BistreCore (< 1s, zero network / zero UI mocks)
 ```

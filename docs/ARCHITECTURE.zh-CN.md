@@ -67,7 +67,9 @@ flowchart TB
 - **`BistreCore/`**：零 UI 依赖的核心逻辑、进程/配置/YAML/语言补丁管理、健康探针、指标采集、有界日志与纯逻辑表驱动单测。
 - **`Bistre/App/`**：唯一状态源 `AppCoordinator`、系统事件监听、更新调度，以及多步交互流程（`InvokeInstallFlow`、`MultiuserPromptFlow`）。
 - **`Bistre/Web/`**：`InvokeWebView` 壳子、双层启动遮罩交叉淡出、JS ↔ Swift 桥接与内联 HTML 模板。
-- **`Bistre/UI/`**：菜单栏、非激活辅助浮窗（控制台、SwiftUI 分组卡片偏好设置）、主菜单、关于/更新浮窗与终端启动器。
+- **`Bistre/UI/`**：菜单栏、非激活辅助浮窗（控制台、SwiftUI 分组卡片偏好设置）、主菜单、关于/更新浮窗与终端启动器。菜单栏仅在服务运行或已连接外部服务时显示重启入口，交互终端归入「工具与更新」。Dock 右键菜单由 macOS 提供。
+
+每个进程通过非阻塞 `LogPipe` 拼接 UTF-8 记录，`LogHistory` 同时限制行数和字节数。`LogPresentation` 在后台合并状态，控制台可见时按游标增量过滤和排版。`WindowToasts` 统一管理通知，性能提示优先。内置服务页区分正常停止、暂停、端口冲突和失败。
 
 ---
 
@@ -76,18 +78,22 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> idle
-    idle --> externalAttached: 启动检测端口已是 InvokeAI
-    idle --> portConflict: 启动前 TCP 探测被其他程序占用
-    idle --> starting: 拉起 invokeai-web 进程组
+    starting --> externalAttached: 启动检测端口已是 InvokeAI
+    starting --> portConflict: 启动前 TCP 探测被其他程序占用
+    idle --> starting: 冻结运行配置，检测端口与服务身份
+    starting --> idle: 未安装引擎
     starting --> running: 健康探针通过
     starting --> crashed: 进程异常退出
     running --> stopping: 停止 / 重启 / 退出应用
     externalAttached --> stopping: 用户显式停止或重启
+    externalAttached --> idle: 连续失联
     running --> crashed: 运行中意外崩溃
     stopping --> idle: 进程组回收完成
     portConflict --> starting: 释放端口或修改端口后重试
     crashed --> starting: 用户点击重启
 ```
+
+每次启动的 `RuntimeSession` 固定目录、端口和代次。生命周期回调与界面接线分别位于 `AppCoordinator+Lifecycle` 和 `+Wiring`。队列未知时需要确认停服。临时页面与工作台在独立 WebView 中运行，桥接按页面授权。后台串行队列负责设置快照提交，升级和语言补丁分别校验 SQLite 快照及前端构建清单。
 
 ---
 

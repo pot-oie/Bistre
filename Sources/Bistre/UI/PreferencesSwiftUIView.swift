@@ -22,391 +22,9 @@ enum PreferencesTab: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: return L10n.t("通用", "General")
-        case .backendNetwork: return L10n.t("引擎与网络", "Backend")
-        case .engineConfig: return L10n.t("引擎配置", "Engine YAML")
+        case .backendNetwork: return L10n.t("连接与目录", "Connection")
+        case .engineConfig: return L10n.t("生成与内存", "Generation")
         case .advanced: return L10n.t("高级", "Advanced")
-        }
-    }
-}
-
-final class PreferencesViewModel: ObservableObject {
-    @Published var selectedTab: PreferencesTab = .general
-
-    // General
-    @Published var appLanguage: AppLanguage = .system
-    @Published var preferredTerminal: PreferredTerminal = .terminal
-    @Published var compactTitlebar: Bool = true
-    @Published var globalHotkeyEnabled: Bool = true
-    @Published var preventSleepWhileBusy: Bool = true
-    @Published var smartQuitProtection: Bool = true
-    @Published var autoCheckUpdates: Bool = true
-    @Published var launchAtLogin: Bool = false
-
-    // Backend & Network
-    @Published var invokeRoot: String = "" {
-        didSet { validateRootPath() }
-    }
-    @Published var isRootValid: Bool = true
-    @Published var portText: String = "9090"
-    @Published var allowLANAccess: Bool = false
-    @Published var pypiMirrorPreset: PyPIMirrorPreset = .official
-    @Published var customPyPIIndexURL: String = ""
-    @Published var hfMirrorPreset: HFMirrorPreset = .official
-    @Published var customHFEndpoint: String = ""
-    @Published var downloadProxy: String = ""
-
-    // Engine Config (invokeai.yaml)
-    @Published var yamlPrecision: String = "auto"
-    @Published var yamlDeviceWorkingMemGB: String = ""
-    @Published var yamlModelCacheKeepAliveMin: String = ""
-    @Published var yamlClearVramAfterSession: Bool = false
-    @Published var yamlAutoTiledDecode: Bool = false
-    @Published var yamlEnablePartialLoading: Bool = false
-    @Published var yamlModelsDir: String = ""
-    @Published var yamlOutputsDir: String = ""
-    @Published var yamlMultiuser: Bool = true
-    @Published var yamlImageIndexEnabled: Bool = true
-    @Published var yamlClearQueueOnStartup: Bool = false
-    @Published var yamlScanModelsOnStartup: Bool = false
-    @Published var yamlLoaded: Bool = false
-
-    // Advanced
-    @Published var extraLaunchArgs: String = ""
-    @Published var webInspectorEnabled: Bool = false
-    @Published var localePatchApplied: Bool = false
-    @Published var localePatchHasBackup: Bool = false
-    @Published var localePatchHasBundle: Bool = false
-    @Published var isPatchingLocale: Bool = false
-    @Published var localeStatusMessage: String?
-
-    // Save feedback
-    @Published var saveFeedbackText: String?
-
-    // Localization revision trigger
-    @Published var l10nVersion: Int = 0
-
-    private var loadedYamlValues: [String: String] = [:]
-
-    var onSaveComplete: ((Bool) -> Void)?
-    var onCancel: (() -> Void)?
-    var onShowAbout: (() -> Void)?
-    var onHardReloadWebUI: (() -> Void)?
-    weak var hostWindow: NSWindow?
-
-    func loadFromStore() {
-        let cfg = ConfigStore.shared
-        appLanguage = cfg.appLanguage
-        preferredTerminal = cfg.preferredTerminal
-        compactTitlebar = cfg.compactTitlebar
-        globalHotkeyEnabled = cfg.globalHotkeyEnabled
-        preventSleepWhileBusy = cfg.preventSleepWhileBusy
-        smartQuitProtection = cfg.smartQuitProtection
-        autoCheckUpdates = cfg.autoCheckUpdates
-        launchAtLogin = cfg.launchAtLogin
-
-        invokeRoot = cfg.invokeRoot
-        portText = String(cfg.port)
-        allowLANAccess = cfg.allowLANAccess
-        pypiMirrorPreset = cfg.pypiMirrorPreset
-        customPyPIIndexURL = cfg.customPyPIIndexURL
-        hfMirrorPreset = cfg.hfMirrorPreset
-        customHFEndpoint = cfg.customHFEndpoint
-        downloadProxy = cfg.downloadProxy
-
-        extraLaunchArgs = cfg.extraLaunchArgs
-        webInspectorEnabled = cfg.webInspectorEnabled
-
-        validateRootPath()
-        refreshLocaleStatus()
-        loadYamlAsync()
-        saveFeedbackText = nil
-        l10nVersion += 1
-    }
-
-    func refreshLocalization() {
-        refreshLocaleStatus()
-        l10nVersion += 1
-    }
-
-    private func validateRootPath() {
-        let trimmed = invokeRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        isRootValid = FileManager.default.isExecutableFile(atPath: "\(trimmed)/.venv/bin/invokeai-web")
-    }
-
-    func loadYamlAsync() {
-        let root = invokeRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveRoot = root.isEmpty ? ConfigStore.shared.invokeRoot : root
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let content = InvokeYamlConfig.readContent(invokeRoot: effectiveRoot)
-            let parsed = InvokeYamlConfig.parseTopLevelValues(from: content)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.loadedYamlValues = parsed
-                self.applyYamlValues(parsed)
-                self.yamlLoaded = true
-            }
-        }
-    }
-
-    private func applyYamlValues(_ values: [String: String]) {
-        yamlPrecision = values["precision"] ?? "auto"
-        yamlDeviceWorkingMemGB = values["device_working_mem_gb"] ?? ""
-        yamlModelCacheKeepAliveMin = values["model_cache_keep_alive_min"] ?? ""
-        yamlClearVramAfterSession = (values["clear_vram_after_session"]?.lowercased() == "true")
-        yamlAutoTiledDecode = (values["auto_tiled_decode"]?.lowercased() == "true")
-        yamlEnablePartialLoading = (values["enable_partial_loading"]?.lowercased() == "true")
-        yamlModelsDir = values["models_dir"] ?? ""
-        yamlOutputsDir = values["outputs_dir"] ?? ""
-        yamlMultiuser = (values["multiuser"] ?? "true").lowercased() == "true"
-        yamlImageIndexEnabled = (values["image_index_enabled"] ?? "true").lowercased() == "true"
-        yamlClearQueueOnStartup = (values["clear_queue_on_startup"]?.lowercased() == "true")
-        yamlScanModelsOnStartup = (values["scan_models_on_startup"]?.lowercased() == "true")
-    }
-
-    func resetYamlDefaults() {
-        applyYamlValues([:])
-    }
-
-    func openYamlFile() {
-        let root = invokeRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveRoot = root.isEmpty ? ConfigStore.shared.invokeRoot : root
-        let url = InvokeYamlConfig.yamlFileURL(invokeRoot: effectiveRoot)
-        if !FileManager.default.fileExists(atPath: url.path) {
-            try? InvokeYamlConfig.writeContent(
-                "# Internal metadata - do not edit:\nschema_version: 4.0.3\n\n# Put user settings here:\n",
-                invokeRoot: effectiveRoot
-            )
-        }
-        NSWorkspace.shared.open(url)
-    }
-
-    func browseDirectory(initial: String, onSelect: @escaping (String) -> Void) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        if !initial.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: initial)
-        } else if !invokeRoot.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: invokeRoot)
-        }
-        if let win = hostWindow {
-            panel.beginSheetModal(for: win) { response in
-                if response == .OK, let url = panel.url {
-                    onSelect(url.path)
-                }
-            }
-        } else if panel.runModal() == .OK, let url = panel.url {
-            onSelect(url.path)
-        }
-    }
-
-    func detectSystemProxy() {
-        if let proxy = NetworkDiagnostics.detectSystemHTTPProxy() {
-            downloadProxy = proxy
-        } else {
-            NSSound.beep()
-            let alert = NSAlert()
-            alert.messageText = L10n.t("未检测到系统代理", "No System Proxy Detected")
-            alert.informativeText = L10n.t(
-                "当前 macOS 网络设置中未启用 HTTP/HTTPS/SOCKS 代理。如果你使用 TUN 模式或本地代理端口，可直接手动填写（例如 http://127.0.0.1:7890）。",
-                "No active HTTP/HTTPS/SOCKS proxy was found in macOS Network Settings. You can enter a local proxy URL manually (e.g. http://127.0.0.1:7890)."
-            )
-            alert.addButton(withTitle: L10n.t("好的", "OK"))
-            alert.runModal()
-        }
-    }
-
-    func refreshLocaleStatus() {
-        let cfg = ConfigStore.shared
-        let root = invokeRoot.isEmpty ? cfg.invokeRoot : invokeRoot
-        localePatchApplied = cfg.didApplyZhCNLocalePatch
-        localePatchHasBackup = WebUILocalePatcher.hasBackup(invokeRoot: root)
-        localePatchHasBundle = (WebUILocalePatcher.bundledLocalesURL() != nil)
-    }
-
-    func applyZhLocalePatch() {
-        let root = invokeRoot.isEmpty ? ConfigStore.shared.invokeRoot : invokeRoot
-        isPatchingLocale = true
-        localeStatusMessage = L10n.t("正在应用增强中文界面…", "Applying enhanced zh-CN patch…")
-
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            do {
-                let report = try WebUILocalePatcher.apply(invokeRoot: root)
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.isPatchingLocale = false
-                    ConfigStore.shared.didApplyZhCNLocalePatch = true
-                    ConfigStore.shared.zhCNLocalePatchVersion = WebUILocalePatcher.baseInvokeVersion
-                    self.refreshLocaleStatus()
-                    if !report.warnings.isEmpty {
-                        self.localeStatusMessage = L10n.t(
-                            "已应用（部分门禁未匹配），请强制刷新前端页面生效。",
-                            "Applied with warnings; force reload the WebUI to apply."
-                        )
-                    } else {
-                        self.localeStatusMessage = L10n.t(
-                            "已应用并备份原文件，强制刷新前端页面（无需重启 InvokeAI）即可生效。",
-                            "Applied & backed up originals. Force reload the WebUI (no restart needed) to apply."
-                        )
-                    }
-                    self.promptHardReloadAfterLocaleChange(
-                        title: L10n.t("增强中文界面已应用", "Enhanced zh-CN Applied"),
-                        detail: L10n.t(
-                            "译文与门禁补丁已生效，无需重启 InvokeAI，只需强制刷新前端页面（⌘⇧R）即可看到中文界面。",
-                            "The patch is ready. No InvokeAI restart is needed—simply force reload the WebUI (⌘⇧R) to apply."
-                        )
-                    )
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.isPatchingLocale = false
-                    self.refreshLocaleStatus()
-                    self.localeStatusMessage = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    func restoreZhLocalePatch() {
-        let root = invokeRoot.isEmpty ? ConfigStore.shared.invokeRoot : invokeRoot
-        isPatchingLocale = true
-        localeStatusMessage = L10n.t("正在恢复官方原版界面…", "Restoring official locales…")
-
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            do {
-                try WebUILocalePatcher.restore(invokeRoot: root)
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.isPatchingLocale = false
-                    ConfigStore.shared.didApplyZhCNLocalePatch = false
-                    ConfigStore.shared.zhCNLocalePatchVersion = nil
-                    self.refreshLocaleStatus()
-                    self.localeStatusMessage = L10n.t(
-                        "已恢复官方原版，强制刷新前端页面（无需重启 InvokeAI）即可生效。",
-                        "Restored official locales. Force reload the WebUI (no restart needed) to apply."
-                    )
-                    self.promptHardReloadAfterLocaleChange(
-                        title: L10n.t("已恢复官方原版界面", "Restored Official Locales"),
-                        detail: L10n.t(
-                            "原始语言文件已还原，无需重启 InvokeAI，只需强制刷新前端页面（⌘⇧R）即可生效。",
-                            "Original locales have been restored. No InvokeAI restart is needed—force reload the WebUI (⌘⇧R) to apply."
-                        )
-                    )
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.isPatchingLocale = false
-                    self.refreshLocaleStatus()
-                    self.localeStatusMessage = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    private func promptHardReloadAfterLocaleChange(title: String, detail: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = title
-        alert.informativeText = detail
-        alert.addButton(withTitle: L10n.t("立即强制刷新", "Force Reload Now"))
-        alert.addButton(withTitle: L10n.t("稍后手动刷新 (⌘⇧R)", "Later (⌘⇧R)"))
-        if alert.runModal() == .alertFirstButtonReturn {
-            onHardReloadWebUI?()
-        }
-    }
-
-    func openLogsFolder() {
-        let dir = ConfigStore.shared.logDirPath
-        if !FileManager.default.fileExists(atPath: dir) {
-            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        }
-        NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
-    }
-
-    func save() {
-        let cfg = ConfigStore.shared
-        let oldRoot = cfg.invokeRoot
-        let oldPort = cfg.port
-        let oldArgs = cfg.extraLaunchArgs
-        let oldLAN = cfg.allowLANAccess
-        let oldPyPI = cfg.effectivePyPIIndexURL
-        let oldHF = cfg.effectiveHFEndpoint
-        let oldProxy = cfg.effectiveDownloadProxy
-
-        let trimmedRoot = invokeRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedRoot.isEmpty {
-            cfg.invokeRoot = trimmedRoot
-        }
-        if let parsedPort = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)),
-           (1024...65535).contains(parsedPort) {
-            cfg.port = parsedPort
-        }
-        cfg.extraLaunchArgs = extraLaunchArgs.trimmingCharacters(in: .whitespacesAndNewlines)
-        cfg.preferredTerminal = preferredTerminal
-        cfg.appLanguage = appLanguage
-        cfg.pypiMirrorPreset = pypiMirrorPreset
-        cfg.customPyPIIndexURL = customPyPIIndexURL
-        cfg.hfMirrorPreset = hfMirrorPreset
-        cfg.customHFEndpoint = customHFEndpoint
-        cfg.downloadProxy = downloadProxy
-
-        cfg.compactTitlebar = compactTitlebar
-        cfg.globalHotkeyEnabled = globalHotkeyEnabled
-        cfg.smartQuitProtection = smartQuitProtection
-        cfg.preventSleepWhileBusy = preventSleepWhileBusy
-        cfg.autoCheckUpdates = autoCheckUpdates
-        cfg.allowLANAccess = allowLANAccess
-        cfg.launchAtLogin = launchAtLogin
-        cfg.webInspectorEnabled = webInspectorEnabled
-
-        let yamlChanged = saveYamlIfNeeded(invokeRoot: cfg.invokeRoot)
-
-        let needsRestart = (cfg.invokeRoot != oldRoot)
-            || (cfg.port != oldPort)
-            || (cfg.extraLaunchArgs != oldArgs)
-            || (cfg.allowLANAccess != oldLAN)
-            || (cfg.effectivePyPIIndexURL != oldPyPI)
-            || (cfg.effectiveHFEndpoint != oldHF)
-            || (cfg.effectiveDownloadProxy != oldProxy)
-            || yamlChanged
-
-        if cfg.allowLANAccess && (!oldLAN || yamlChanged) {
-            MultiuserPromptFlow.warnIfLANWithSingleUser(invokeRoot: cfg.invokeRoot)
-        }
-
-        onSaveComplete?(needsRestart)
-    }
-
-    private func saveYamlIfNeeded(invokeRoot: String) -> Bool {
-        guard yamlLoaded else { return false }
-        let desired: [String: String] = [
-            "precision": yamlPrecision,
-            "device_working_mem_gb": yamlDeviceWorkingMemGB,
-            "model_cache_keep_alive_min": yamlModelCacheKeepAliveMin,
-            "clear_vram_after_session": yamlClearVramAfterSession ? "true" : "false",
-            "auto_tiled_decode": yamlAutoTiledDecode ? "true" : "false",
-            "enable_partial_loading": yamlEnablePartialLoading ? "true" : "false",
-            "models_dir": yamlModelsDir,
-            "outputs_dir": yamlOutputsDir,
-            "multiuser": yamlMultiuser ? "true" : "false",
-            "image_index_enabled": yamlImageIndexEnabled ? "true" : "false",
-            "clear_queue_on_startup": yamlClearQueueOnStartup ? "true" : "false",
-            "scan_models_on_startup": yamlScanModelsOnStartup ? "true" : "false"
-        ]
-        let changes = InvokeYamlConfig.diffChanges(loaded: loadedYamlValues, desired: desired)
-
-        guard !changes.isEmpty else { return false }
-        let existing = InvokeYamlConfig.readContent(invokeRoot: invokeRoot)
-        let updated = InvokeYamlConfig.applyingChanges(in: existing, changes: changes)
-        do {
-            try InvokeYamlConfig.writeContent(updated, invokeRoot: invokeRoot)
-            loadedYamlValues = InvokeYamlConfig.parseTopLevelValues(from: updated)
-            return true
-        } catch {
-            return false
         }
     }
 }
@@ -432,7 +50,7 @@ struct PreferencesRootView: View {
                 case .backendNetwork:
                     backendNetworkTab
                 case .engineConfig:
-                    engineConfigTab
+                    engineConfigTab.disabled(!model.yamlLoaded)
                 case .advanced:
                     advancedTab
                 }
@@ -446,6 +64,7 @@ struct PreferencesRootView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
         }
+        .disabled(model.isSaving || model.isPatchingLocale)
         .tint(bistreInk)
         .id(model.l10nVersion)
     }
@@ -458,9 +77,7 @@ struct PreferencesRootView: View {
                 let isSelected = (model.selectedTab == tab)
                 Button {
                     model.selectedTab = tab
-                    if tab == .engineConfig && !model.yamlLoaded {
-                        model.loadYamlAsync()
-                    } else if tab == .advanced {
+                    if tab == .advanced {
                         model.refreshLocaleStatus()
                     }
                 } label: {
@@ -510,7 +127,7 @@ struct PreferencesRootView: View {
             Section(L10n.t("行为与系统集成", "Behavior & System")) {
                 Toggle(L10n.t("全局呼出 / 隐藏快捷键 (⌃⌥I)", "Global toggle hotkey (⌃⌥I)"), isOn: $model.globalHotkeyEnabled)
                 Toggle(L10n.t("生图期间阻止 Mac 休眠", "Prevent Mac sleep while generating"), isOn: $model.preventSleepWhileBusy)
-                Toggle(L10n.t("任务进行中退出确认", "Confirm quit while jobs are active"), isOn: $model.smartQuitProtection)
+                Toggle(L10n.t("任务进行中或队列未知时确认退出", "Confirm quit for active or unknown queues"), isOn: $model.smartQuitProtection)
                 Toggle(L10n.t("自动静默检查更新（Bistre 与 InvokeAI）", "Automatically check for updates"), isOn: $model.autoCheckUpdates)
                 Toggle(L10n.t("开机自动启动 Bistre", "Launch Bistre at login"), isOn: $model.launchAtLogin)
             }
@@ -534,25 +151,26 @@ struct PreferencesRootView: View {
                     Button(L10n.t("选择…", "Browse…")) {
                         model.browseDirectory(initial: model.invokeRoot) { path in
                             model.invokeRoot = path
-                            model.loadYamlAsync()
                         }
                     }
                 }
-                HStack(spacing: 6) {
-                    Image(systemName: model.isRootValid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(model.isRootValid ? .green : .red)
-                        .font(.system(size: 11.5))
-                    Text(
-                        model.isRootValid
-                            ? L10n.t("已检测到 .venv/bin/invokeai-web 可执行环境", "Found .venv/bin/invokeai-web")
-                            : L10n.t("未找到 .venv/bin/invokeai-web，请检查目录路径", ".venv/bin/invokeai-web not found")
-                    )
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(model.isRootValid ? Color.secondary : Color.red)
+                if model.isLoadingRoot {
+                    Label(L10n.t("正在检查目录…", "Checking directory…"), systemImage: "folder")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Label(model.isRootValid
+                          ? L10n.t("已检测到 InvokeAI 环境", "InvokeAI installation found")
+                          : L10n.t("未找到 .venv/bin/invokeai-web，请检查目录", "Missing .venv/bin/invokeai-web"),
+                          systemImage: model.isRootValid ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(model.isRootValid ? Color.secondary : Color.red)
                 }
 
                 HStack {
-                    Text(L10n.t("服务端口", "Server Port"))
+                    if let current = model.runningPort, String(current) != model.portText {
+                        Text(L10n.t("当前端口 \(current) · 下次启动", "Active port \(current) · Next start"))
+                    } else {
+                        Text(L10n.t("服务端口", "Server Port"))
+                    }
                     Spacer()
                     TextField("", text: $model.portText, prompt: Text("9090"))
                         .labelsHidden()
@@ -565,6 +183,36 @@ struct PreferencesRootView: View {
             } header: {
                 Text(L10n.t("运行环境", "Runtime"))
             }
+
+            Section(L10n.t("存储目录", "Storage Directories")) {
+                HStack(spacing: 8) {
+                    Text(L10n.t("模型目录", "Models Dir"))
+                    Spacer(minLength: 8)
+                    Text(model.yamlModelsDir.isEmpty ? L10n.t("跟随引擎", "Default") : L10n.t("手动指定", "Custom"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("", text: $model.yamlModelsDir, prompt: Text("models"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 188)
+                    Button(L10n.t("选择…", "Browse…")) {
+                        model.browseDirectory(initial: model.yamlModelsDir) { model.yamlModelsDir = $0 }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Text(L10n.t("出图目录", "Outputs Dir"))
+                    Spacer(minLength: 8)
+                    Text(model.yamlOutputsDir.isEmpty ? L10n.t("跟随引擎", "Default") : L10n.t("手动指定", "Custom"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("", text: $model.yamlOutputsDir, prompt: Text("outputs"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 188)
+                    Button(L10n.t("选择…", "Browse…")) {
+                        model.browseDirectory(initial: model.yamlOutputsDir) { model.yamlOutputsDir = $0 }
+                    }
+                }
+            }
+            .disabled(!model.yamlLoaded)
 
             Section {
                 Picker(L10n.t("PyPI 镜像源", "PyPI Mirror"), selection: $model.pypiMirrorPreset) {
@@ -604,8 +252,8 @@ struct PreferencesRootView: View {
                 Text(L10n.t("镜像源与下载代理", "Mirrors & Download Proxy"))
             } footer: {
                 Text(L10n.t(
-                    "HF 镜像加速 Hugging Face 且不耗代理流量；下载代理可选，用于 Civitai / 直链来源（留空即直连）。修改上述网络项后保存将重启 InvokeAI。",
-                    "HF Mirror accelerates Hugging Face without proxy traffic. Download Proxy is optional for Civitai/direct URLs. Saving network changes restarts InvokeAI."
+                    "HF 镜像加速 Hugging Face 且不耗代理流量；下载代理可选，用于 Civitai / 直链来源（留空即直连）。修改后需重启 InvokeAI 生效。",
+                    "HF Mirror accelerates Hugging Face without proxy traffic. Download Proxy is optional for Civitai/direct URLs. Restart InvokeAI to apply network changes."
                 ))
             }
         }
@@ -626,6 +274,8 @@ struct PreferencesRootView: View {
                 HStack {
                     Text(L10n.t("工作显存预留 (GB)", "Working Memory (GB)"))
                     Spacer()
+                    Text(model.yamlDeviceWorkingMemGB.isEmpty ? L10n.t("跟随引擎", "Default") : L10n.t("手动指定", "Custom"))
+                        .font(.caption).foregroundStyle(.secondary)
                     TextField("", text: $model.yamlDeviceWorkingMemGB, prompt: Text("3"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
@@ -635,7 +285,9 @@ struct PreferencesRootView: View {
                 HStack {
                     Text(L10n.t("模型缓存保活 (分钟)", "Model Cache Keep-Alive (min)"))
                     Spacer()
-                    TextField("", text: $model.yamlModelCacheKeepAliveMin, prompt: Text("5"))
+                    Text(model.yamlModelCacheKeepAliveMin.isEmpty ? L10n.t("跟随引擎", "Default") : L10n.t("手动指定", "Custom"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("", text: $model.yamlModelCacheKeepAliveMin, prompt: Text("0"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
@@ -644,31 +296,6 @@ struct PreferencesRootView: View {
                 Toggle(L10n.t("会话后清理显存", "Clear VRAM after session"), isOn: $model.yamlClearVramAfterSession)
                 Toggle(L10n.t("自动分块解码（大图省内存）", "Auto tiled decode"), isOn: $model.yamlAutoTiledDecode)
                 Toggle(L10n.t("启用模型分段加载", "Enable partial loading"), isOn: $model.yamlEnablePartialLoading)
-            }
-
-            Section(L10n.t("存储目录", "Storage Directories")) {
-                HStack(spacing: 8) {
-                    Text(L10n.t("模型目录", "Models Dir"))
-                    Spacer(minLength: 8)
-                    TextField("", text: $model.yamlModelsDir, prompt: Text("models"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 240)
-                    Button(L10n.t("选择…", "Browse…")) {
-                        model.browseDirectory(initial: model.yamlModelsDir) { model.yamlModelsDir = $0 }
-                    }
-                }
-                HStack(spacing: 8) {
-                    Text(L10n.t("出图目录", "Outputs Dir"))
-                    Spacer(minLength: 8)
-                    TextField("", text: $model.yamlOutputsDir, prompt: Text("outputs"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 240)
-                    Button(L10n.t("选择…", "Browse…")) {
-                        model.browseDirectory(initial: model.yamlOutputsDir) { model.yamlOutputsDir = $0 }
-                    }
-                }
             }
 
             Section {
@@ -680,8 +307,8 @@ struct PreferencesRootView: View {
                 Text(L10n.t("启动与后台行为", "Startup & Background"))
             } footer: {
                 Text(L10n.t(
-                    "无损保留 invokeai.yaml 原有注释与未纳管字段（跳过 host / port），保存修改后将重启 InvokeAI 生效。",
-                    "Preserves existing comments and unmanaged keys in invokeai.yaml (skipping host/port). Saving changes restarts InvokeAI."
+                    "无损保留 invokeai.yaml 原有注释与未纳管字段（跳过 host / port），仅写入改动项，重启后生效。",
+                    "Preserves existing comments and unmanaged keys in invokeai.yaml (skipping host/port). Only edited fields are written. Restart to apply."
                 ))
             }
 
@@ -758,8 +385,8 @@ struct PreferencesRootView: View {
                 Text(L10n.t("InvokeAI WebUI 中文界面", "InvokeAI WebUI Localization"))
             } footer: {
                 Text(L10n.t(
-                    "译文由 AI 生成，未经人工校对。首次应用前自动备份原始文件；应用或还原后请在主窗口按 ⌘⇧R 强制刷新。",
-                    "Translations are AI-generated without manual proofreading. Originals are backed up before patching; press ⌘⇧R in the main window to reload."
+                    "以 InvokeAI 7.0.1 官方中文包为基础，AI 补译未经人工校对。恢复前校验文件，应用或还原后请按 ⌘⇧R 刷新。",
+                    "Based on InvokeAI 7.0.1 Chinese resources with unreviewed AI additions. Restore checks file integrity. Press ⌘⇧R to reload."
                 ))
             }
 
@@ -784,7 +411,9 @@ struct PreferencesRootView: View {
 
     private var footerBar: some View {
         HStack(spacing: 10) {
-            if let feedback = model.saveFeedbackText {
+            if let error = model.settingsError {
+                Text(error).font(.callout).foregroundStyle(.red).lineLimit(2).help(error)
+            } else if let feedback = model.saveFeedbackText {
                 HStack(spacing: 5) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
@@ -820,12 +449,12 @@ struct PreferencesRootView: View {
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(model.isRootValid ? bistreInk : Color.gray.opacity(0.4))
+                            .fill(model.canSave ? Color(red: 0.620, green: 0.369, blue: 0.231) : Color.gray.opacity(0.4))
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(!model.isRootValid)
+            .disabled(!model.canSave)
             .keyboardShortcut(.defaultAction)
         }
     }

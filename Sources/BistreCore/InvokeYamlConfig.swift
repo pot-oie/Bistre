@@ -74,7 +74,7 @@ public enum InvokeYamlConfig {
             key: "model_cache_keep_alive_min",
             section: .memoryAndPrecision,
             kind: .double,
-            defaultValue: "5",
+            defaultValue: "0",
             titleZH: "模型缓存保活 (分钟)",
             titleEN: "Model Cache Keep-Alive (min)"
         ),
@@ -90,7 +90,7 @@ public enum InvokeYamlConfig {
             key: "auto_tiled_decode",
             section: .memoryAndPrecision,
             kind: .bool,
-            defaultValue: "false",
+            defaultValue: "true",
             titleZH: "自动分块解码 (大图省内存)",
             titleEN: "Auto tiled decode"
         ),
@@ -98,7 +98,7 @@ public enum InvokeYamlConfig {
             key: "enable_partial_loading",
             section: .memoryAndPrecision,
             kind: .bool,
-            defaultValue: "false",
+            defaultValue: "true",
             titleZH: "启用模型分段加载",
             titleEN: "Enable partial loading"
         ),
@@ -181,14 +181,34 @@ public enum InvokeYamlConfig {
         return false
     }
 
+    /// Decline ambiguous changes rather than leaving duplicate or orphaned YAML nodes.
+    static func canEditScalar(_ key: String, in content: String) -> Bool {
+        var seen = false
+        var inField = false
+        for line in splitLinesPreservingEmpty(content) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            if line.first?.isWhitespace == true {
+                if inField { return false }
+                continue
+            }
+            inField = false
+            guard let entry = parseTopLevelLine(line), entry.key == key else { continue }
+            guard !seen, !["|", ">", "&", "*", "!", "{", "["].contains(where: entry.value.hasPrefix) else { return false }
+            seen = true
+            inField = true
+        }
+        return true
+    }
+
     /// Updates or appends a top-level scalar key while preserving comments, indentation, and unmanaged lines.
     /// Protected keys (`host`, `port`, `schema_version`) are ignored.
     public static func settingValue(in content: String, key: String, value: String) -> String {
         guard !protectedKeys.contains(key) else { return content }
-        let formattedValue = formatYAMLValue(value)
+        let formattedValue = formatYAMLValue(value, path: key == "models_dir" || key == "outputs_dir")
         let usesCRLF = content.contains("\r\n")
         let newline = usesCRLF ? "\r\n" : "\n"
-        let hasTrailingNewline = content.hasSuffix("\n")
+        let hasTrailingNewline = content.hasSuffix(newline)
 
         var lines = splitLinesPreservingEmpty(content)
         var replaced = false
@@ -227,7 +247,7 @@ public enum InvokeYamlConfig {
         guard !protectedKeys.contains(key) else { return content }
         let usesCRLF = content.contains("\r\n")
         let newline = usesCRLF ? "\r\n" : "\n"
-        let hasTrailingNewline = content.hasSuffix("\n")
+        let hasTrailingNewline = content.hasSuffix(newline)
 
         var lines = splitLinesPreservingEmpty(content)
         lines.removeAll { line in
@@ -254,57 +274,36 @@ public enum InvokeYamlConfig {
         return updated
     }
 
-    /// Computes minimal YAML changes from `loaded` explicit values to `desired` UI values.
-    /// Any managed key equal to its built-in default (or empty) is removed from `invokeai.yaml`,
-    /// EXCEPT `multiuser`, which always keeps an explicit `true`/`false` value when modified.
-    public static func diffChanges(loaded: [String: String], desired: [String: String]) -> [String: String?] {
+    /// Missing fields inherit the engine's defaults. Never normalize untouched explicit values.
+    public static func diffChanges(loaded: [String: String], desired: [String: String],
+                                   reset: Bool = false) -> [String: String?] {
         var changes: [String: String?] = [:]
         for field in managedFields {
             let key = field.key
-            guard let rawDesired = desired[key] else { continue }
-            let trimmed = rawDesired.trimmingCharacters(in: .whitespacesAndNewlines)
-            let oldExplicit = loaded[key]
-
-            if key == "multiuser" {
-                let effectiveNew = trimmed.isEmpty ? field.defaultValue : trimmed.lowercased()
-                let effectiveOld = (oldExplicit ?? field.defaultValue).lowercased()
-                if effectiveNew != effectiveOld {
-                    changes[key] = effectiveNew
-                }
+            guard let raw = desired[key] else { continue }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let old = loaded[key]
+            if key != "multiuser" && (value.isEmpty || (reset && value == field.defaultValue)) {
+                if old != nil, reset || old != value { changes.updateValue(nil, forKey: key) }
                 continue
             }
-
-            let isDefault: Bool = {
-                if trimmed.isEmpty { return true }
-                switch field.kind {
-                case .bool:
-                    return trimmed.lowercased() == field.defaultValue.lowercased()
-                case .double:
-                    if let a = Double(trimmed), let b = Double(field.defaultValue) {
-                        return a == b
-                    }
-                    return trimmed == field.defaultValue
-                case .int, .choice, .directory:
-                    return trimmed == field.defaultValue
-                }
-            }()
-
-            if isDefault {
-                if oldExplicit != nil {
-                    changes.updateValue(nil, forKey: key)
-                }
-            } else if trimmed != oldExplicit {
-                changes[key] = trimmed
-            }
+            let prior = old ?? field.defaultValue
+            if case .bool = field.kind {
+                guard value.lowercased() != prior.lowercased() else { continue }
+            } else if old == value { continue }
+            changes[key] = value
         }
         return changes
     }
 
     // MARK: - File I/O
 
-    public static func readContent(invokeRoot: String) -> String {
-        let url = yamlFileURL(invokeRoot: invokeRoot)
-        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    public static func readContent(invokeRoot: String) throws -> String {
+        do {
+            return try String(contentsOf: yamlFileURL(invokeRoot: invokeRoot), encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile {
+            return ""
+        }
     }
 
     public static func writeContent(_ content: String, invokeRoot: String) throws {
@@ -318,7 +317,7 @@ public enum InvokeYamlConfig {
     }
 
     public static func setSingleValue(_ value: String, forKey key: String, invokeRoot: String) throws {
-        let current = readContent(invokeRoot: invokeRoot)
+        let current = try readContent(invokeRoot: invokeRoot)
         let updated = settingValue(in: current, key: key, value: value)
         guard updated != current else { return }
         try writeContent(updated, invokeRoot: invokeRoot)
@@ -345,7 +344,7 @@ public enum InvokeYamlConfig {
         // Ignore indented lines (nested YAML blocks), comments, and empty lines
         guard let first = rawLine.first, !first.isWhitespace, first != "#" else { return nil }
         guard let colonIdx = rawLine.firstIndex(of: ":") else { return nil }
-        let key = String(rawLine[..<colonIdx]).trimmingCharacters(in: .whitespaces)
+        let key = unquoteYAMLValue(String(rawLine[..<colonIdx]))
         guard !key.isEmpty, key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else {
             return nil
         }
@@ -386,12 +385,18 @@ public enum InvokeYamlConfig {
         guard trimmed.count >= 2 else { return trimmed }
         if (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"")) ||
            (trimmed.hasPrefix("'") && trimmed.hasSuffix("'")) {
-            return String(trimmed.dropFirst().dropLast())
+            if trimmed.hasPrefix("\""), let decoded = try? JSONDecoder().decode(String.self, from: Data(trimmed.utf8)) {
+                return decoded
+            }
+            return String(trimmed.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
         }
         return trimmed
     }
 
-    private static func formatYAMLValue(_ raw: String) -> String {
+    private static func formatYAMLValue(_ raw: String, path: Bool) -> String {
+        if path, let encoded = try? JSONEncoder().encode(raw) {
+            return String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+        }
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         if trimmed == "true" || trimmed == "false" {
             return trimmed
@@ -407,8 +412,9 @@ public enum InvokeYamlConfig {
             || trimmed.contains("'")
             || trimmed.contains("\"")
             || trimmed.hasPrefix("~")
+            || trimmed.contains("\\")
         if needsQuotes {
-            let escaped = trimmed.replacingOccurrences(of: "\"", with: "\\\"")
+            let escaped = trimmed.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
             return "\"\(escaped)\""
         }
         return trimmed

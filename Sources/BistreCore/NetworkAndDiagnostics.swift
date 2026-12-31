@@ -2,44 +2,6 @@ import CFNetwork
 import Darwin
 import Foundation
 
-// MARK: - Recent Output Image Discovery (Filesystem Only)
-public enum OutputFinder {
-    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "webp"]
-
-    public static func latestOutputImageURL(in outputsDir: String) -> URL? {
-        let fm = FileManager.default
-        let imagesSubdir = (outputsDir as NSString).appendingPathComponent("images")
-        let searchRoot = fm.fileExists(atPath: imagesSubdir) ? imagesSubdir : outputsDir
-        let rootURL = URL(fileURLWithPath: searchRoot, isDirectory: true)
-
-        guard let enumerator = fm.enumerator(
-            at: rootURL,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else { return nil }
-
-        var newestURL: URL?
-        var newestDate = Date.distantPast
-
-        for case let fileURL as URL in enumerator {
-            if fileURL.lastPathComponent.lowercased() == "thumbnails" {
-                enumerator.skipDescendants()
-                continue
-            }
-            let ext = fileURL.pathExtension.lowercased()
-            guard imageExtensions.contains(ext) else { continue }
-            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
-                  values.isRegularFile == true,
-                  let modDate = values.contentModificationDate else { continue }
-            if modDate > newestDate {
-                newestDate = modDate
-                newestURL = fileURL
-            }
-        }
-        return newestURL
-    }
-}
-
 // MARK: - Network & Port Conflict Diagnostics
 public enum NetworkDiagnostics {
     /// Returns the Mac's primary IPv4 LAN address (preferring en0 Wi-Fi/Ethernet).
@@ -97,15 +59,16 @@ public enum NetworkDiagnostics {
         task.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "p"]
         let pipe = Pipe()
         task.standardOutput = pipe
-        task.standardError = Pipe()
+        task.standardError = FileHandle.nullDevice
         do {
             try task.run()
         } catch {
             return nil
         }
-        task.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
         guard let output = String(data: data, encoding: .utf8) else { return nil }
+        guard output.split(whereSeparator: \.isNewline).filter({ $0.hasPrefix("p") }).count == 1 else { return nil }
         return parseListeningPID(fromLsofOutput: output)
     }
 
@@ -116,7 +79,7 @@ public enum NetworkDiagnostics {
         task.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "pc"]
         let pipe = Pipe()
         task.standardOutput = pipe
-        task.standardError = Pipe()
+        task.standardError = FileHandle.nullDevice
 
         do {
             try task.run()
@@ -210,9 +173,8 @@ public enum DiagnosticsReportBuilder {
         serviceState: ServiceState,
         managedPID: Int32?,
         caffeinateActive: Bool,
-        logBuffer: LogRingBuffer
+        session: RuntimeSession
     ) -> String {
-        let cfg = ConfigStore.shared
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
@@ -220,8 +182,10 @@ public enum DiagnosticsReportBuilder {
         let backendFootprint = managedPID.flatMap { ResourceMetrics.processTreeFootprintBytes(rootPID: $0) }
             .map { ResourceMetrics.formatBytes($0) } ?? "N/A"
         let pressure = ResourceMetrics.systemMemoryPressure().label
-        let lanIP = NetworkDiagnostics.localLANIPAddress() ?? "N/A"
-        let recentLogs = logBuffer.tailLines(80).joined(separator: "\n")
+        func host(_ key: String, fallback: String) -> String {
+            guard let raw = session.environment[key] else { return fallback }
+            return URLComponents(string: raw)?.host ?? "(custom)"
+        }
 
         return """
         === Bistre Diagnostics Report ===
@@ -232,16 +196,13 @@ public enum DiagnosticsReportBuilder {
         Service State: \(serviceState.statusDescription)
         Backend Memory (CPU+MPS): \(backendFootprint)
         Prevent Sleep Active: \(caffeinateActive)
-        InvokeAI Root: \(cfg.invokeRoot)
-        Local URL: \(cfg.baseURLString)
-        LAN Access: \(cfg.allowLANAccess ? "Enabled (http://\(lanIP):\(cfg.port))" : "Disabled")
-        PyPI Mirror: \(cfg.effectivePyPIIndexURL ?? "Official (pypi.org)")
-        HF Endpoint: \(cfg.effectiveHFEndpoint ?? "Official (huggingface.co)")
-        Download Proxy: \(cfg.effectiveDownloadProxy.map { ConfigStore.redactedProxyURL($0) } ?? "(none)")
-        Extra CLI Args: \(cfg.extraLaunchArgs.isEmpty ? "(none)" : cfg.extraLaunchArgs)
-
-        --- Recent Logs (Last 80 Lines) ---
-        \(recentLogs.isEmpty ? "(no logs captured)" : recentLogs)
+        Local URL: \(session.baseURL.absoluteString)
+        LAN Access: \(session.allowLAN ? "Enabled" : "Disabled")
+        PyPI Mirror: \(host("PIP_INDEX_URL", fallback: "pypi.org"))
+        HF Endpoint: \(host("HF_ENDPOINT", fallback: "huggingface.co"))
+        Download Proxy: \(session.environment["INVOKEAI_DOWNLOAD_PROXY"] == nil ? "Disabled" : "Configured")
+        Extra CLI Args: \(session.arguments.count)
+        Logs and private paths omitted. See Live Logs for local details.
         """
     }
 }

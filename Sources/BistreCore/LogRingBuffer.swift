@@ -2,8 +2,12 @@ import Foundation
 
 public final class LogRingBuffer {
     private let lock = NSLock()
-    private var lines: [String] = []
-    private let maxLines: Int
+    private var history: LogHistory
+    private var pending = Data()
+    private var droppedBytes = 0
+    private var scheduled = false
+    private var writesToFile: Bool
+    private let pendingLimit = 512 * 1024
     private let maxLogFileBytes: UInt64
 
     private var fileHandle: FileHandle?
@@ -22,7 +26,8 @@ public final class LogRingBuffer {
 
     public init(logFilePath: String?, maxLines: Int = 5000, maxLogFileBytes: UInt64 = 10 * 1024 * 1024) {
         self.logFilePath = logFilePath
-        self.maxLines = maxLines
+        self.writesToFile = logFilePath != nil
+        self.history = LogHistory(capacity: maxLines)
         self.maxLogFileBytes = maxLogFileBytes
         if logFilePath != nil {
             fileQueue.async { [weak self] in
@@ -36,8 +41,11 @@ public final class LogRingBuffer {
     }
 
     public func updateLogFilePath(_ newPath: String) {
+        lock.lock()
+        writesToFile = true
+        lock.unlock()
         fileQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.logFilePath != newPath else { return }
             try? self.fileHandle?.close()
             self.fileHandle = nil
             self.currentFileBytes = 0
@@ -58,6 +66,7 @@ public final class LogRingBuffer {
            let size = attrs[.size] as? UInt64 {
             if size >= maxLogFileBytes {
                 rotateFileLocked(at: path)
+                return
             } else {
                 currentFileBytes = size
             }
@@ -77,7 +86,7 @@ public final class LogRingBuffer {
         let fm = FileManager.default
         let backupPath = path + ".old"
         try? fm.removeItem(atPath: backupPath)
-        try? fm.moveItem(atPath: path, toPath: backupPath)
+        do { try fm.moveItem(atPath: path, toPath: backupPath) } catch { return }
         fm.createFile(atPath: path, contents: nil)
         fileHandle = FileHandle(forWritingAtPath: path)
         fileHandle?.seekToEndOfFile()
@@ -96,52 +105,67 @@ public final class LogRingBuffer {
     }
 
     public func append(_ rawChunk: String) {
-        let chunk = Self.stripANSI(rawChunk)
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        var chunk = Self.stripANSI(rawChunk)
+        if chunk.utf8.contains(13) {
+            chunk = chunk.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
         guard !chunk.isEmpty else { return }
 
-        // Persist asynchronously with runtime size-based rotation
-        if logFilePath != nil {
-            fileQueue.async { [weak self] in
-                guard let self = self,
-                      let path = self.logFilePath,
-                      let data = chunk.data(using: .utf8) else { return }
-                if self.fileHandle == nil {
-                    self.openLogFileLocked()
-                }
-                if self.currentFileBytes + UInt64(data.count) > self.maxLogFileBytes {
-                    self.rotateFileLocked(at: path)
-                }
-                self.fileHandle?.write(data)
-                self.currentFileBytes += UInt64(data.count)
-            }
-        }
-
-        // Store in bounded ring buffer and notify subscribers
-        let callbacks: [(String) -> Void]
         lock.lock()
-        let newLines = chunk.components(separatedBy: .newlines)
-        if !lines.isEmpty, let first = newLines.first {
-            lines[lines.count - 1] += first
-            if newLines.count > 1 {
-                lines.append(contentsOf: newLines.dropFirst())
-            }
-        } else {
-            lines.append(contentsOf: newLines)
+        history.append(chunk)
+        guard writesToFile || !subscribers.isEmpty else { lock.unlock(); return }
+        let size = chunk.utf8.count
+        if pending.count + size > pendingLimit {
+            droppedBytes += pending.count
+            pending.removeAll(keepingCapacity: true)
         }
-        if lines.count > maxLines {
-            lines.removeFirst(lines.count - maxLines)
+        if size <= pendingLimit { pending.append(contentsOf: chunk.utf8) }
+        else { droppedBytes += size }
+        let enqueue = !scheduled
+        scheduled = true
+        lock.unlock()
+        if enqueue {
+            fileQueue.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.flushBatch() }
         }
-        callbacks = Array(subscribers.values)
+    }
+
+    /// One bounded batch in flight and at most one waiting, even when disk I/O stalls.
+    private func flushBatch() {
+        lock.lock()
+        var data = pending
+        pending = Data()
+        let lost = droppedBytes
+        droppedBytes = 0
+        scheduled = false
+        let callbacks = Array(subscribers.values)
+        if lost > 0 { history.append("[Bistre] Log backlog dropped \(lost) bytes\n") }
         lock.unlock()
 
-        if !callbacks.isEmpty {
-            DispatchQueue.main.async {
-                for cb in callbacks {
-                    cb(chunk)
-                }
-            }
+        guard !data.isEmpty || lost > 0 else { return }
+        if lost > 0 { data.insert(contentsOf: "[Bistre] Log backlog dropped \(lost) bytes\n".utf8, at: 0) }
+        let text = String(decoding: data, as: UTF8.self)
+        for callback in callbacks { callback(text) }
+        guard let path = logFilePath else { return }
+        if fileHandle == nil { openLogFileLocked() }
+        guard fileHandle != nil else { return }
+        if currentFileBytes + UInt64(data.count) > maxLogFileBytes { rotateFileLocked(at: path) }
+        guard let handle = fileHandle else { return }
+        do {
+            try handle.write(contentsOf: data)
+            currentFileBytes += UInt64(data.count)
+        } catch {
+            try? handle.close()
+            fileHandle = nil
+        }
+    }
+
+    /// Flush the last shutdown lines without waiting on disk from the main thread.
+    public func finishWriting(completion: @escaping () -> Void) {
+        fileQueue.async {
+            self.flushBatch()
+            try? self.fileHandle?.close()
+            self.fileHandle = nil
+            DispatchQueue.main.async { completion() }
         }
     }
 
@@ -152,24 +176,29 @@ public final class LogRingBuffer {
         append("[\(ts)] [Bistre] \(message)\n")
     }
 
-    public func snapshot() -> String {
+    public func snapshot() -> String { read(after: nil).text }
+
+    public func read(after cursor: UInt64?) -> (text: String, cursor: UInt64, reset: Bool) {
         lock.lock()
-        defer { lock.unlock() }
-        return lines.joined(separator: "\n")
+        let slice = history.read(after: cursor)
+        lock.unlock()
+        return (slice.lines.joined(separator: "\n"), slice.cursor, slice.reset)
     }
 
     public func tailLines(_ count: Int) -> [String] {
         lock.lock()
-        defer { lock.unlock() }
-        return Array(lines.suffix(count)).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let tail = history.tail(count)
+        lock.unlock()
+        return tail.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     public func clear() {
         lock.lock()
-        lines.removeAll()
+        history.clear()
         lock.unlock()
     }
 
+    /// Delivered on the serial utility queue. UI consumers must coalesce before dispatch.
     @discardableResult
     public func subscribe(_ handler: @escaping (String) -> Void) -> UUID {
         let id = UUID()

@@ -54,7 +54,7 @@ public enum MemoryPressureLevel: Equatable {
         case .warning:
             return L10n.t("内存压力：偏高", "Memory Pressure: High")
         case .critical:
-            return L10n.t("内存压力：过高 · 建议重启", "Memory Pressure: Critical · Restart")
+            return L10n.t("内存压力：过高", "Memory Pressure: Critical")
         }
     }
 
@@ -118,7 +118,7 @@ public struct ResourceSnapshot {
         if let bytes = backendBytes {
             var memStr = L10n.t("后端 \(ResourceMetrics.formatBytes(bytes))", "Backend \(ResourceMetrics.formatBytes(bytes))")
             if let peak = peakBackendBytes, peak > bytes + 128 * 1_048_576 {
-                memStr += L10n.t(" (峰值 \(ResourceMetrics.formatBytes(peak)))", " (Peak \(ResourceMetrics.formatBytes(peak)))")
+                memStr += L10n.t(" (采样峰值 \(ResourceMetrics.formatBytes(peak)))", " (Sampled peak \(ResourceMetrics.formatBytes(peak)))")
             }
             parts.append(memStr)
         }
@@ -245,23 +245,20 @@ public enum ResourceMetrics {
         var visited: Set<Int32> = [rootPID]
         var buffer = [Int32](repeating: 0, count: 64)
 
-        while !queue.isEmpty {
-            let current = queue.removeFirst()
-            let estimatedBytes = proc_listchildpids(current, nil, 0)
-            guard estimatedBytes > 0 else { continue }
-
-            let neededCount = Int(estimatedBytes) / MemoryLayout<Int32>.size + 8
-            if buffer.count < neededCount {
-                buffer = [Int32](repeating: 0, count: neededCount)
+        var cursor = 0
+        while cursor < queue.count {
+            let current = queue[cursor]
+            cursor += 1
+            // libproc accepts byte capacity but returns a PID count. Retry only on saturation.
+            var count: Int32
+            while true {
+                count = proc_listchildpids(current, &buffer, Int32(buffer.count * MemoryLayout<pid_t>.stride))
+                guard Int(count) >= buffer.count, buffer.count < 4096 else { break }
+                buffer = [Int32](repeating: 0, count: buffer.count * 2)
             }
-            let actualBytes = proc_listchildpids(
-                current,
-                &buffer,
-                Int32(buffer.count * MemoryLayout<Int32>.size)
-            )
-            guard actualBytes > 0 else { continue }
-            let actualCount = Int(actualBytes) / MemoryLayout<Int32>.size
-            for i in 0..<actualCount {
+            guard count > 0 else { continue }
+            for i in 0..<min(Int(count), buffer.count) {
+                guard queue.count < 4096 else { return result }
                 let child = buffer[i]
                 if child > 0, visited.insert(child).inserted {
                     result.append(child)

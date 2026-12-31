@@ -10,6 +10,7 @@ final class UpdateScheduler {
     private var isChecking = false
 
     private(set) var pendingBistre: AvailableUpdate?
+    private var pendingRoot: String?
     private(set) var pendingInvoke: AvailableUpdate?
     private var dismissedSignature: String?
 
@@ -57,6 +58,7 @@ final class UpdateScheduler {
     }
 
     func handleSettingsChanged() {
+        if pendingInvoke != nil, pendingRoot != ConfigStore.shared.invokeRoot { clearPending(target: .invokeAI) }
         if ConfigStore.shared.autoCheckUpdates {
             if periodicTimer == nil {
                 start()
@@ -135,15 +137,27 @@ final class UpdateScheduler {
             lastCheckAt: cfg.lastBistreUpdateCheckAt,
             now: now
         )
-        let hasLocalInvoke = FileManager.default.isExecutableFile(atPath: cfg.invokeBinPath)
+        let root = cfg.invokeRoot
+        let bin = cfg.invokeBinPath
+        isChecking = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let installed = FileManager.default.isExecutableFile(atPath: bin)
+            DispatchQueue.main.async {
+                self?.performCheck(root: root, hasLocalInvoke: installed, checkBistre: checkBistre, now: now)
+            }
+        }
+    }
+
+    private func performCheck(root: String, hasLocalInvoke: Bool, checkBistre: Bool, now: TimeInterval) {
+        let cfg = ConfigStore.shared
+        guard cfg.autoCheckUpdates, root == cfg.invokeRoot else { isChecking = false; return }
         let checkInvoke = hasLocalInvoke && !invokeUpdater.isUpdating && UpdatePolicy.shouldRunAutoCheck(
             enabled: cfg.autoCheckUpdates,
             lastCheckAt: cfg.lastInvokeUpdateCheckAt,
             now: now
         )
 
-        guard checkBistre || checkInvoke else { return }
-        isChecking = true
+        guard checkBistre || checkInvoke else { isChecking = false; return }
 
         let group = DispatchGroup()
 
@@ -151,7 +165,7 @@ final class UpdateScheduler {
             group.enter()
             AppUpdateChecker.checkLatestRelease { [weak self] result in
                 defer { group.leave() }
-                guard let self = self else { return }
+                guard let self, cfg.autoCheckUpdates else { return }
                 if let latest = result.latestVersion {
                     ConfigStore.shared.lastBistreUpdateCheckAt = Date().timeIntervalSince1970
                     if UpdatePolicy.shouldNotify(
@@ -178,7 +192,7 @@ final class UpdateScheduler {
             let runningVer = runningInvokeVersionProvider?()
             invokeUpdater.checkLatestVersion(runningVersion: runningVer) { [weak self] result in
                 defer { group.leave() }
-                guard let self = self else { return }
+                guard let self, cfg.autoCheckUpdates, root == cfg.invokeRoot, !self.invokeUpdater.isUpdating else { return }
                 if let latest = result.latestVersion {
                     ConfigStore.shared.lastInvokeUpdateCheckAt = Date().timeIntervalSince1970
                     if UpdatePolicy.shouldNotify(
@@ -186,6 +200,7 @@ final class UpdateScheduler {
                         currentVersion: result.localVersion,
                         ignoredVersion: ConfigStore.shared.ignoredInvokeVersion
                     ) {
+                        self.pendingRoot = root
                         self.pendingInvoke = AvailableUpdate(
                             target: .invokeAI,
                             currentVersion: result.localVersion,

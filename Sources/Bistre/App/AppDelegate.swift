@@ -14,10 +14,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        coordinator.buildDockMenu()
-    }
-
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         coordinator.confirmTerminationIfNeeded()
     }

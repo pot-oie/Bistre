@@ -57,4 +57,18 @@ final class InvokeUpdaterParsingTests: XCTestCase {
             XCTAssertEqual(BackendProcessManager.classifyStartupProgress(for: c.line).0, c.expectedPercent)
         }
     }
+
+    func testBackupPathAndUpgradeTarget() throws {
+        for (yaml, env, directory) in [("", "", "/root/databases"), ("db_dir: 'data dir'", "", "/root/data dir"),
+                                      ("db_dir: /Volumes/DB", "", "/Volumes/DB"), ("db_dir: other", "override", "/root/override")] {
+            let url = try DatabaseBackup.databaseURL(root: "/root", yaml: yaml, environment: ["INVOKEAI_DB_DIR": env])
+            XCTAssertEqual(url.path, directory + "/invokeai.db")
+        }
+        for yaml in ["db_dir: |", "db_dir: *path", "db_dir: a\ndb_dir: b", "db_dir:"] {
+            XCTAssertThrowsError(try DatabaseBackup.databaseURL(root: "/root", yaml: yaml, environment: [:]))
+        }
+        for (version, ok) in [("7.0.1",true),("7.0.1.dev0",false),("7.0.*",false),(" 7.0.1",false)] {
+            XCTAssertEqual(InvokeUpdater.isStableRelease(version), ok)
+        }
+    }
 }

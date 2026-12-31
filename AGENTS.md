@@ -24,6 +24,13 @@ Bistre is a native macOS companion shell for local InvokeAI workloads that satur
    - Keep `CFBundleShortVersionString` and `CFBundleVersion` identical (`X.Y.Z`, matching `vX.Y.Z` tag). Never publish pre-releases that pollute `appcast.xml`.
    - Only bump `Resources/Info.plist`, create a release commit, and tag/push a `v*` release when explicitly requested by the user.
 
+## Periodic Red-Team Audit
+
+- Follow [docs/AUDIT.md](docs/AUDIT.md). Run a full review every 3–5 completed development batches and before a Minor release. Count each cohesive batch once, regardless of commit count. Combine overlapping reviews.
+- Review the affected boundaries after changes to process ownership, authentication, configuration writes, backups or upgrades, and after significant upstream InvokeAI changes. Honor user-requested scope at any time.
+- Default to read-only review. Challenge prior design decisions, including AI-authored code. Separate reproduced behavior, code evidence, conditional risks and design judgments. Verify upstream assumptions against the matching version and support performance claims with measurements.
+- Report severity, evidence, impact, suggested fixes and acceptance criteria separately from implementation. A review may find no actionable issues. Audit findings alone do not authorize changes, commits or releases.
+
 ## Documentation Sync
 
 - **Public bilingual overviews** (update when user-facing features, settings, menus, shortcuts, or top-level architecture change):
@@ -60,8 +67,10 @@ Bistre is a native macOS companion shell for local InvokeAI workloads that satur
 
 1. **Keep `BistreCore` UI-free**:
    - Modules under `Sources/BistreCore` must never import `AppKit`/`Cocoa` or present `NSAlert`/`NSOpenPanel`. Return structured results to `App/` or `UI/`.
-2. **File size & cohesion check**:
-   - Avoid growing `AppCoordinator` or utility grab-bags beyond ~500 lines (excluding HTML templates). When adding a new multi-step user flow (e.g., install/upgrade wizards, menus), place it in a dedicated helper rather than appending to `AppCoordinator`.
+2. **Cohesion and ownership**:
+   - Around 500 lines in a coordinator or mixed-purpose utility is a prompt to review responsibilities. Exclude HTML templates. Line count alone never requires a split, fails a review or determines severity.
+   - Review a type together with its extensions. Keep related private views, layout and event handling together when that makes the flow easier to follow. Keep each mutable state and its synchronization under one clear owner.
+   - Extract a distinct responsibility when it has an independent lifecycle, changes for a different reason, or isolates testable pure logic. Keep orchestration in `AppCoordinator` and give independent multi-step flows such as installation their own owner. Prefer the smallest useful change. Avoid pass-through wrappers, protocols, extra files or compressed formatting solely to meet a line target.
 3. **Consistent concurrency protection**:
    - Any mutable state accessed across main/background/handler threads (process handles, flags, buffers) must be guarded consistently by the same lock or serial queue.
 

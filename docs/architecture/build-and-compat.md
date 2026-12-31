@@ -6,15 +6,18 @@
 
 ## 1. 面向 InvokeAI 后端升级的兼容兜底
 
-1. **双级健康探针**：优先请求 `GET /api/v1/app/version`（提取版本号）；若未来大版本移除该路径返回 `404`，自动降级为 `HEAD /` 返回 `< 500` 即判定健康。
-2. **队列接口降级**：`fetchQueueBusyStatusSync` 限时 1 秒；若接口不可用或字段变更，返回 `nil` 并静默放行退出，绝不卡死应用。
+1. **本地服务识别**　首次连接与失联重试要求版本 JSON 和有效的认证状态或队列响应。拒绝重定向，单个请求超时 1.5 秒，响应上限 128 KiB。
+2. **队列兼容**　缺少字段、接口不可达及未授权分别标记为未知。401/403 后常规队列轮询退避 60 秒。停服前独立复查，无法确认时默认取消。
 3. **环境变量与额外参数**：通过 `INVOKEAI_HOST` / `INVOKEAI_PORT` 传递监听地址（不硬编码易变更的 CLI flag），并在偏好设置提供 `extraLaunchArgs` 供未来按需传入新参数。
 
 ---
 
 ## 2. 桌面端构建、签名与 Sparkle 2
 
-- 默认构建脚本 `Scripts/bundle.sh` 使用 ad-hoc 签名（`codesign --sign -`），开发迭代最快（增量构建 ~2 秒）。
+- `WebUILocales/Official-7.0.1` 保留 [PyPI 官方 7.0.1 wheel](https://pypi.org/project/InvokeAI/7.0.1/#files) 的三份原始中文资源和 LICENSE、NOTICE。来源为 `invokeai/frontend/webv2/dist/locales/zh-CN*.json`。wheel 的 SHA-256 为 `cb8b5aca80b02ab7e4e5e0acbc9af904519b0c8a5319aa294aa00b9608e9ebca`，仅用于匹配旧安装。
+
+- SQLite 在线备份使用系统 `libsqlite3`，前端文件摘要使用系统 CryptoKit。首次安装选择 Python 3.12。
+- 默认构建脚本 `Scripts/bundle.sh` 使用 ad-hoc 签名（`codesign --sign -`）。
 - 打包时自动将 `Resources/WebUILocales/`（若存在）与 `Sparkle.framework` 拷贝进 `.app` 并逐层签名校验。
 - 如需跨版本保留 macOS 权限身份（如登录项授权），可在「钥匙串访问」创建本地代码签名证书并通过 `BISTRE_SIGN_IDENTITY="Bistre Local Dev" ./Scripts/bundle.sh` 签名。
 - CI/CD（`.github/workflows/release.yml`）仅在推送 `v*` tag 时构建归档、用 `SPARKLE_ED_PRIVATE_KEY` 签发 `appcast.xml` 并发布 GitHub Release。
@@ -28,6 +31,7 @@
 - **Major (`X.0.0`)**：不兼容的代际变更（最低 macOS 版本上调、破坏性配置重构等）。
 - **双号一致**：`CFBundleShortVersionString` 与 `CFBundleVersion` 始终保持一致（同为 `X.Y.Z`），与 `vX.Y.Z` tag 一一对应。
 - **攒批切版**：日常功能与修复验收完只合入 `main`（本地通过 `./Scripts/bundle.sh` 验证），不改版号、不打 Pre-release；仅在急修、攒批小优化或完整里程碑时切版发 Release。
+- Minor 版本发布前按[周期性红队审计清单](../AUDIT.md)完成全面审计。已有审计覆盖同一候选版本时可复用结果。
 
 ---
 

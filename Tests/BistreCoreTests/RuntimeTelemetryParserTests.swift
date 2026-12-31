@@ -90,4 +90,17 @@ final class RuntimeTelemetryParserTests: XCTestCase {
         tracker.resetAll()
         XCTAssertTrue(tracker.topResidentModels.isEmpty)
     }
+
+    func testRecentModelOrderAndPressure() {
+        let tracker = RuntimeTelemetryTracker()
+        for n in (1...20).reversed() {
+            let line = "[MODEL CACHE] Loaded model 'model-\(n)' (VAE) onto mps device in 1.0s. Total model size: \(n)MB, VRAM: 0MB"
+            _ = tracker.ingest(chunk: line)
+        }
+        XCTAssertEqual(tracker.topResidentModels.count, 12)
+        XCTAssertEqual(tracker.topResidentModels.first?.key, "model-1")
+        XCTAssertEqual(tracker.topResidentModels.first?.formattedDeviceSize, "0 MB")
+        XCTAssertNil(tracker.checkSwapWarning(swapUsedBytes: 9_000_000_000, isQueueBusy: true, pressure: .normal))
+        XCTAssertNotNil(tracker.checkSwapWarning(swapUsedBytes: 9_000_000_000, isQueueBusy: true, pressure: .warning))
+    }
 }

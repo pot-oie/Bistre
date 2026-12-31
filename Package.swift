@@ -19,7 +19,8 @@ let package = Package(
             path: "Sources/BistreCore",
             linkerSettings: [
                 .linkedFramework("ServiceManagement"),
-                .linkedFramework("IOKit")
+                .linkedFramework("IOKit"),
+                .linkedLibrary("sqlite3")
             ]
         ),
         .executableTarget(

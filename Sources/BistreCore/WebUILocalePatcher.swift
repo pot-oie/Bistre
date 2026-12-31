@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct WebUILocalePatchReport: Equatable {
     public let distPath: String
@@ -140,17 +141,6 @@ public enum WebUILocalePatcher {
         return nil
     }
 
-    public static func backupDirectoryURL(invokeRoot: String) -> URL {
-        URL(fileURLWithPath: invokeRoot, isDirectory: true)
-            .appendingPathComponent(".bistre_locale_backup/orig", isDirectory: true)
-    }
-
-    public static func hasBackup(invokeRoot: String) -> Bool {
-        let origDir = backupDirectoryURL(invokeRoot: invokeRoot)
-        let marker = origDir.appendingPathComponent("zh-CN.json")
-        return FileManager.default.fileExists(atPath: marker.path)
-    }
-
     public static func bundledLocalesURL() -> URL? {
         if let res = Bundle.main.resourceURL?
             .appendingPathComponent("WebUILocales/zh-CN", isDirectory: true),
@@ -166,137 +156,257 @@ public enum WebUILocalePatcher {
         return nil
     }
 
-    // MARK: - Apply & Restore
+    // MARK: - Versioned, reversible file transactions
+
+    private struct Entry: Codable {
+        let original: String?
+        let installed: String
+    }
+    private struct Manifest: Codable {
+        let build: String
+        let entries: [String: Entry]
+    }
+
+    static func isManagedPath(_ path: String) -> Bool {
+        if path == "index.html" { return true }
+        if path.hasPrefix("assets/shell-shared-") {
+            return path.hasSuffix(".js") && !path.dropFirst(7).contains("/")
+        }
+        return localeFileNames.contains { path == "locales/" + $0 || path == "locales/" + $0.replacingOccurrences(of: "zh-CN", with: "zh") }
+    }
+
+    private static func hash(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static var mismatch: SettingsFailure {
+        SettingsFailure(L10n.t("前端或备份已变化，已停止覆盖。请先恢复匹配版本的官方前端。",
+                               "Frontend or backup changed. Restore the matching official frontend first."))
+    }
+
+    private struct Build {
+        let dist: URL
+        let directory: URL
+        let id: String
+        let bundles: [String]
+        let is701: Bool
+        var manifestURL: URL { directory.appendingPathComponent("manifest.json") }
+
+        init(_ root: String) throws {
+            guard let url = locateDistURL(invokeRoot: root) else {
+                throw WebUILocalePatcherError.distDirectoryNotFound(root)
+            }
+            dist = url
+            let fm = FileManager.default
+            let names = try fm.contentsOfDirectory(atPath: url.appendingPathComponent("assets").path)
+            bundles = names.filter { $0.hasPrefix("shell-shared-") && $0.hasSuffix(".js") }.sorted().map { "assets/" + $0 }
+            let site = (0..<4).reduce(url) { dir, _ in dir.deletingLastPathComponent() }
+            let version = (try fm.contentsOfDirectory(atPath: site.path))
+                .filter { $0.hasPrefix("invokeai-") && $0.hasSuffix(".dist-info") }.sorted()
+            is701 = version == ["invokeai-7.0.1.dist-info"]
+            let html = try String(contentsOf: url.appendingPathComponent("index.html"), encoding: .utf8)
+            // Normalise the gate so applying the patch doesn't change the identity.
+            let normalized: String
+            if case .patched(let text) = patchIndexHTML(html) { normalized = text } else { normalized = html }
+            id = hash(Data(([url.path, normalized] + version + bundles).joined(separator: "\n").utf8))
+            directory = URL(fileURLWithPath: root, isDirectory: true)
+                .appendingPathComponent(".bistre_locale_backup/builds/" + id, isDirectory: true)
+        }
+
+        func loadManifest() throws -> Manifest {
+            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL))
+            guard manifest.build == id, manifest.entries["index.html"] != nil,
+                  manifest.entries.keys.allSatisfy(isManagedPath),
+                  Set(manifest.entries.keys.filter { $0.hasPrefix("assets/") }) == Set(bundles) else { throw mismatch }
+            return manifest
+        }
+    }
+
+    public static func hasBackup(invokeRoot: String) -> Bool {
+        guard let build = try? Build(invokeRoot) else { return false }
+        if !FileManager.default.fileExists(atPath: build.manifestURL.path) {
+            return (try? legacyPlan(build)) != nil
+        }
+        guard let manifest = try? build.loadManifest() else { return false }
+        return manifest.entries.allSatisfy { name, entry in
+            guard let data = try? Data(contentsOf: build.dist.appendingPathComponent(name), options: .mappedIfSafe) else { return false }
+            return hash(data) == entry.installed
+        }
+    }
+
+    private static func read(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    private struct Change {
+        let url: URL
+        let before: Data?
+        let after: Data?
+        func write(_ data: Data?) throws {
+            if let data { try data.write(to: url, options: .atomic) }
+            else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    // The 7.0.1 wheel shipped three zh-CN resources and no zh aliases.
+    // Accept a pre-manifest installation only if every reversal matches that exact release.
+    private static func legacyPlan(_ build: Build) throws -> [String: Change] {
+        guard build.is701, build.bundles.count == 1, let script = build.bundles.first,
+              let enhanced = bundledLocalesURL() else { throw mismatch }
+        let official = enhanced.deletingLastPathComponent().appendingPathComponent("Official-7.0.1")
+        var plan: [String: Change] = [:]
+        for (name, digest) in [
+            ("index.html", "b0fba9bc33422c686c58547c0b226d9be76e47748682c20f5888efbb2da14881"),
+            (script, "de83dc1b90763174f338c6e46324ccace80b73896b3b7e1977be9fab6afa635d")
+        ] {
+            let url = build.dist.appendingPathComponent(name)
+            let current = try Data(contentsOf: url)
+            guard let text = String(data: current, encoding: .utf8) else { throw mismatch }
+            let original = Data(revertLegacyGate(text, index: name == "index.html").utf8)
+            guard original != current, hash(original) == digest else { throw mismatch }
+            plan[name] = Change(url: url, before: current, after: original)
+        }
+        let releases = [
+            "zh-CN.json": "337e4f033c46ee268918394011e3fb3fac46e1609f0517268ae9c05c27f6ece2",
+            "zh-CN.metadata.json": "0450d860115c14e3427a0d4f0b251dffe2b2076fac1141833e31d88bcf2694db",
+            "zh-CN.fonts.json": "ffa7835d87b913796fe03cf928700daa110bdd998c7cfc3b0c0f6909d98884ef"
+        ]
+        for (name, digest) in releases {
+            let original = try Data(contentsOf: official.appendingPathComponent(name))
+            let installed = try Data(contentsOf: enhanced.appendingPathComponent(name))
+            guard hash(original) == digest else { throw mismatch }
+            for dest in [name, name.replacingOccurrences(of: "zh-CN", with: "zh")] {
+                let key = "locales/" + dest
+                let url = build.dist.appendingPathComponent(key)
+                guard try read(url) == installed else { throw mismatch }
+                plan[key] = Change(url: url, before: installed, after: dest == name ? original : nil)
+            }
+        }
+        return plan
+    }
+
+    static func revertLegacyGate(_ source: String, index: Bool) -> String {
+        if index {
+            return source.replacingOccurrences(of: #"var ready = ["en","zh-CN","zh"];"#, with: #"var ready = ["en"];"#)
+        }
+        return source.replacingOccurrences(
+            of: #""zh-CN":\{"translated":(?:6469|1125),"ready":true\}"#,
+            with: #""zh-CN":{"translated":1125}"#, options: .regularExpression)
+    }
+
+    private static func perform(_ plan: [Change]) throws {
+        var done = [Change]()
+        do {
+            for change in plan where change.before != change.after {
+                guard try read(change.url) == change.before else { throw mismatch }
+                try change.write(change.after)
+                done.append(change)
+            }
+        } catch {
+            for change in done.reversed() { try change.write(change.before) }
+            throw error
+        }
+    }
 
     public static func apply(invokeRoot: String, sourceLocalesURL: URL? = nil) throws -> WebUILocalePatchReport {
-        guard let distURL = locateDistURL(invokeRoot: invokeRoot) else {
-            throw WebUILocalePatcherError.distDirectoryNotFound(invokeRoot)
+        let build = try Build(invokeRoot)
+        guard let src = sourceLocalesURL ?? bundledLocalesURL(),
+              try read(src.appendingPathComponent("zh-CN.json")) != nil else {
+            throw WebUILocalePatcherError.bundledLocalesNotFound("WebUILocales/zh-CN")
         }
-        guard let srcURL = sourceLocalesURL ?? bundledLocalesURL(),
-              FileManager.default.fileExists(atPath: srcURL.appendingPathComponent("zh-CN.json").path) else {
-            throw WebUILocalePatcherError.bundledLocalesNotFound(sourceLocalesURL?.path ?? "Resources/WebUILocales/zh-CN")
-        }
-
         let fm = FileManager.default
-        let localesURL = distURL.appendingPathComponent("locales", isDirectory: true)
-        let assetsURL = distURL.appendingPathComponent("assets", isDirectory: true)
-        let indexURL = distURL.appendingPathComponent("index.html")
-        let backupURL = backupDirectoryURL(invokeRoot: invokeRoot)
+        let exists = fm.fileExists(atPath: build.manifestURL.path)
+        let previous = exists ? try build.loadManifest() : nil
+        let legacy = exists ? nil : try? legacyPlan(build)
+        let stage = build.directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stage) }
+        var entries = [String: Entry]()
+        var plan = [Change]()
+        var copied = 0
+        var patched = 0
+        var indexPatched = false
+        var warnings = [String]()
 
-        let shellBundles = ((try? fm.contentsOfDirectory(at: assetsURL, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.lastPathComponent.hasPrefix("shell-shared-") && $0.pathExtension == "js" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-
-        // Backup originals once before first modification
-        if !hasBackup(invokeRoot: invokeRoot) {
-            try fm.createDirectory(at: backupURL, withIntermediateDirectories: true)
-            for name in localeFileNames {
-                let target = localesURL.appendingPathComponent(name)
-                if fm.fileExists(atPath: target.path) {
-                    try fm.copyItem(at: target, to: backupURL.appendingPathComponent(name))
-                }
+        func prepare(_ name: String, transform: (Data?) throws -> Data) throws {
+            let url = build.dist.appendingPathComponent(name)
+            let current = try read(url)
+            var original = current
+            if let entry = legacy?[name] {
+                guard entry.before == current else { throw mismatch }
+                original = entry.after
             }
-            if fm.fileExists(atPath: indexURL.path) {
-                try fm.copyItem(at: indexURL, to: backupURL.appendingPathComponent("index.html"))
+            if let old = previous?.entries[name] {
+                guard current.map(hash) == old.installed || current.map(hash) == old.original else { throw mismatch }
+                original = try read(build.directory.appendingPathComponent(name))
+                guard original.map(hash) == old.original else { throw mismatch }
             }
-            for bundle in shellBundles {
-                try fm.copyItem(at: bundle, to: backupURL.appendingPathComponent(bundle.lastPathComponent))
+            let installed = try transform(original)
+            let backup = stage.appendingPathComponent(name)
+            if let original {
+                try fm.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try original.write(to: backup)
             }
+            entries[name] = Entry(original: original.map(hash), installed: hash(installed))
+            plan.append(Change(url: url, before: current, after: installed))
         }
 
-        // Copy zh-CN*.json and zh*.json fallback (prevents SPA HTML fallback on `zh` locale requests)
-        var copied = 0
-        for suffix in ["", ".metadata", ".fonts"] {
-            let fileName = "zh-CN\(suffix).json"
-            let srcFile = srcURL.appendingPathComponent(fileName)
-            guard fm.fileExists(atPath: srcFile.path) else { continue }
-            for destName in ["zh-CN\(suffix).json", "zh\(suffix).json"] {
-                let destFile = localesURL.appendingPathComponent(destName)
-                if fm.fileExists(atPath: destFile.path) {
-                    try fm.removeItem(at: destFile)
-                }
-                try fm.copyItem(at: srcFile, to: destFile)
+        for name in localeFileNames {
+            guard let data = try read(src.appendingPathComponent(name)) else { continue }
+            for dest in [name, name.replacingOccurrences(of: "zh-CN", with: "zh")] {
+                try prepare("locales/" + dest) { _ in data }
                 copied += 1
             }
         }
-
-        var warnings: [String] = []
-        var indexPatched = false
-        if let html = try? String(contentsOf: indexURL, encoding: .utf8) {
-            switch patchIndexHTML(html) {
-            case .patched(let updated):
-                try Data(updated.utf8).write(to: indexURL, options: .atomic)
-                indexPatched = true
-            case .alreadyPatched:
-                indexPatched = true
-            case .patternNotFound:
-                warnings.append("index.html readiness gate pattern not matched; skipped safely.")
+        for name in build.bundles + ["index.html"] {
+            try prepare(name) { original in
+                guard let original, let text = String(data: original, encoding: .utf8) else { throw mismatch }
+                let index = name == "index.html"
+                switch index ? patchIndexHTML(text) : patchShellSharedBundle(text) {
+                case .patched(let result):
+                    if index { indexPatched = true } else { patched += 1 }
+                    return Data(result.utf8)
+                case .alreadyPatched:
+                    // A legacy orig/ has no file ownership manifest. Never promote it to a new backup.
+                    if index && previous == nil { throw mismatch }
+                    if index { indexPatched = true } else { patched += 1 }
+                    return original
+                case .patternNotFound: return original
+                }
             }
         }
-
-        var bundlePatchedCount = 0
-        for bundle in shellBundles {
-            guard let source = try? String(contentsOf: bundle, encoding: .utf8) else { continue }
-            switch patchShellSharedBundle(source) {
-            case .patched(let updated):
-                try Data(updated.utf8).write(to: bundle, options: .atomic)
-                bundlePatchedCount += 1
-            case .alreadyPatched:
-                bundlePatchedCount += 1
-            case .patternNotFound:
-                continue
-            }
+        if !indexPatched { warnings.append("index.html gate not matched") }
+        if patched == 0 { warnings.append("No shell-shared gate matched") }
+        guard previous.map({ Set($0.entries.keys) == Set(entries.keys) }) ?? true else { throw mismatch }
+        let manifest = Manifest(build: build.id, entries: entries)
+        try JSONEncoder().encode(manifest).write(to: stage.appendingPathComponent("manifest.json"))
+        if exists {
+            // Keep the original snapshot intact when reapplying or updating translations.
+            let old = try Data(contentsOf: build.manifestURL)
+            plan.append(Change(url: build.manifestURL, before: old, after: try JSONEncoder().encode(manifest)))
+        } else {
+            try fm.moveItem(at: stage, to: build.directory)
         }
-        if bundlePatchedCount == 0 {
-            warnings.append("No shell-shared-*.js zh-CN gate matched; skipped safely.")
-        }
-
-        return WebUILocalePatchReport(
-            distPath: distURL.path,
-            copiedLocaleFiles: copied,
-            indexHtmlPatched: indexPatched,
-            bundlePatchedCount: bundlePatchedCount,
-            warnings: warnings
-        )
+        try perform(plan)
+        return WebUILocalePatchReport(distPath: build.dist.path, copiedLocaleFiles: copied,
+                                      indexHtmlPatched: indexPatched, bundlePatchedCount: patched, warnings: warnings)
     }
 
     public static func restore(invokeRoot: String) throws {
-        guard let distURL = locateDistURL(invokeRoot: invokeRoot) else {
-            throw WebUILocalePatcherError.distDirectoryNotFound(invokeRoot)
+        let build = try Build(invokeRoot)
+        guard FileManager.default.fileExists(atPath: build.manifestURL.path) else {
+            try perform(Array(try legacyPlan(build).values))
+            return
         }
-        let backupURL = backupDirectoryURL(invokeRoot: invokeRoot)
-        guard hasBackup(invokeRoot: invokeRoot) else {
-            throw WebUILocalePatcherError.backupMissing(backupURL.path)
+        let manifest = try build.loadManifest()
+        let plan = try manifest.entries.map { name, entry -> Change in
+            let url = build.dist.appendingPathComponent(name)
+            let current = try read(url)
+            let original = try read(build.directory.appendingPathComponent(name))
+            guard current.map(hash) == entry.installed, original.map(hash) == entry.original else { throw mismatch }
+            return Change(url: url, before: current, after: original)
         }
-
-        let fm = FileManager.default
-        let localesURL = distURL.appendingPathComponent("locales", isDirectory: true)
-        let assetsURL = distURL.appendingPathComponent("assets", isDirectory: true)
-        let indexURL = distURL.appendingPathComponent("index.html")
-
-        for name in localeFileNames {
-            let bak = backupURL.appendingPathComponent(name)
-            guard fm.fileExists(atPath: bak.path) else { continue }
-            let dst = localesURL.appendingPathComponent(name)
-            if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
-            try fm.copyItem(at: bak, to: dst)
-        }
-        for name in ["zh.json", "zh.metadata.json", "zh.fonts.json"] {
-            let dst = localesURL.appendingPathComponent(name)
-            if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
-        }
-
-        let indexBak = backupURL.appendingPathComponent("index.html")
-        if fm.fileExists(atPath: indexBak.path) {
-            if fm.fileExists(atPath: indexURL.path) { try fm.removeItem(at: indexURL) }
-            try fm.copyItem(at: indexBak, to: indexURL)
-        }
-
-        let backupItems = (try? fm.contentsOfDirectory(at: backupURL, includingPropertiesForKeys: nil)) ?? []
-        for item in backupItems where item.lastPathComponent.hasPrefix("shell-shared-") && item.pathExtension == "js" {
-            let dst = assetsURL.appendingPathComponent(item.lastPathComponent)
-            if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
-            try fm.copyItem(at: item, to: dst)
-        }
+        try perform(plan)
+        try FileManager.default.removeItem(at: build.directory)
     }
 }

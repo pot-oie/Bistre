@@ -321,13 +321,13 @@ final class AboutWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    func show(serviceState: ServiceState) {
+    func show(serviceState: ServiceState, serverURL: String) {
         refreshLocalization()
         versionResetWorkItem?.cancel()
         serverResetWorkItem?.cancel()
         versionPill.text = "v\(Self.appVersionString)"
         statusValueLabel.stringValue = serviceState.statusDescription
-        currentServerURL = ConfigStore.shared.baseURLString
+        currentServerURL = serverURL
         serverValueButton.title = currentServerURL
         window?.center()
         window?.orderFrontRegardless()
